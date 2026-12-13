@@ -49,6 +49,8 @@ import sys
 util, hdr = sys.argv[1], sys.argv[2]
 s = open(util).read()
 s = s.replace('pci_alloc_consistent(pPciDev,', 'dma_alloc_coherent(&pPciDev->dev,')
+# dma_alloc_coherent 比旧 pci_alloc_consistent 多一个 gfp 参数（第五轮实锤 too few arguments）
+s = s.replace('sizeof(char)*Length, &DmaAddr);', 'sizeof(char)*Length, &DmaAddr, GFP_KERNEL);')
 s = s.replace('pci_free_consistent(pPciDev,', 'dma_free_coherent(&pPciDev->dev,')
 s = s.replace('pci_map_single(pPciDev,', 'dma_map_single(&((struct pci_dev *)pPciDev)->dev,')
 s = s.replace('pci_unmap_single(pPciDev,', 'dma_unmap_single(&((struct pci_dev *)pPciDev)->dev,')
