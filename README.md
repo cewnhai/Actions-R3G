@@ -1,2 +1,61 @@
 # Actions-R3G
-Xiaomi Mi Router 3G (R3G v1) ImmortalWrt firmware builds: stock 880MHz + overclocked 1100MHz
+
+小米路由器 3G **v1**（有 USB 口，MT7621、128MB NAND、256MB RAM）固件云编译，
+默频 + 超频双版本。无 USB 的 v2 缩水版（16MB+128MB）**不能刷**。
+
+- 源码：[immortalwrt/immortalwrt](https://github.com/immortalwrt/immortalwrt) `openwrt-24.10`（内核 6.6）
+- 设备：`xiaomi_mi-router-3g`（ramips/mt7621）
+- 主题：Argon 默认（+ argon-config）
+- 插件只有三个：OpenClash（内置 mipsle-softfloat Meta 内核）、OpenList2、TTYD
+  - 外加 zram-swap 64MB 兜底 256MB 内存，中文语言包
+  - 没有 Samba / ddnsto / 迅雷 / OAF / EasyMesh / 猫点饭
+  - OpenList2 数据放内置 NAND（`/etc/openlist2`），不依赖 U 盘
+    （USB 口插风扇散热）；关索引/缩略图/离线下载，别让缓存撑爆 overlay
+- 默认 LAN：`192.168.2.1`，root 空密码
+- WiFi 名：`1004`（2.4G/5G 同名，无密码）
+- 软件流量分载默认开，LuCI 会话超时 24 小时
+
+## 双版本区别
+
+同一次编译出两个版本，合并在同一个 Release，文件名带后缀：
+
+| 版本 | CPU 频率 | 说明 |
+|---|---|---|
+| `-880MHz` | 880MHz | 原厂默频，稳定优先 |
+| `-1100MHz` | 1100MHz | 内核补丁改 CPU PLL（fbdiv 43→54，`0x362`），约 +25% 性能 |
+
+超频补丁只在 1100MHz job 应用（`scripts/apply-oc1100.sh` 往
+`target/linux/ramips/patches-6.6/` 写 `999-mt7621-oc-1100mhz.patch`）。
+补丁带保护条件：只有原厂时钟设置确为晶振 40MHz、prediv 1、fbdiv 43
+（即 880MHz）时才改 PLL，否则不动；改完读回，后台显示 1100MHz。
+
+## 刷机（Breed）
+
+每版三个文件：
+
+- `*-squashfs-kernel1-<频率>.bin` + `*-squashfs-rootfs0-<频率>.bin`：
+  Breed 里选「小米 R3G」闪存布局，两个文件一起刷（必须同版本配对）
+- `*-squashfs-sysupgrade-<频率>.bin`：已是 OpenWrt/ImmortalWrt 时
+  在 LuCI 里升级用（不保留配置更稳），也可用来在 880/1100 间切换
+
+刷前在 Breed 里备份 EEPROM 和编程器固件。
+
+## 超频风险与回滚
+
+- 同电压硬超，发热和稳定性看芯片体质；随机重启、死机就是不稳，
+  换回 880MHz 版。USB 风扇散热能明显提高 1100MHz 稳定概率。
+- Breed 本身跑默频，不受超频影响：1100MHz 版起不来或不稳时，
+  按住 Reset 开机进 Breed（192.168.1.1），刷回 880MHz 版
+  kernel1+rootfs0 即可，不会变砖。
+- 验证是否真超上：后台看 CPU 频率显示 1100MHz，或 SSH 跑
+  `openssl speed -evp aes-128-gcm` 对比默频（约 +25%）。
+
+## 编译说明
+
+- OpenList2 需要 golang ≥1.25，24.10 的 feed golang 偏旧，
+  `scripts/diy-part2.sh` 按 sbwml 官方说明把
+  `feeds/packages/lang/golang` 换成 `sbwml/packages_lang_golang` 的 `26.x` 分支。
+- OpenClash 内核在编译时下载内置，下载失败或架构不对（非 MIPS）
+  会让构建直接失败，不会出没内核的固件。
+- defconfig 后 workflow 会逐项核对设备与三个插件是否选中，
+  没选中直接报错退出。
