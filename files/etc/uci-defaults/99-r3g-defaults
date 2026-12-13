@@ -27,4 +27,14 @@ uci -q commit system
 uci -q set openclash.config.core_version='linux-mipsle-softfloat'
 uci -q commit openclash
 
+# WiFi: SSID 1004 on both bands, open (no password), radios enabled
+for i in 0 1; do
+    uci -q set wireless.@wifi-device[$i].disabled='0'
+    uci -q set wireless.@wifi-iface[$i].ssid='1004'
+    uci -q set wireless.@wifi-iface[$i].encryption='none'
+    uci -q delete wireless.@wifi-iface[$i].key
+    uci -q set wireless.@wifi-iface[$i].disabled='0'
+done
+uci -q commit wireless
+
 exit 0
