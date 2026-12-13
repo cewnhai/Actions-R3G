@@ -59,3 +59,34 @@
   会让构建直接失败，不会出没内核的固件。
 - defconfig 后 workflow 会逐项核对设备与三个插件是否选中，
   没选中直接报错退出。
+
+## lean 闭源驱动版
+
+另一条编译线，workflow `build-lean.yml` 手动触发，Release tag
+`r3g-lean-<run>`，文件名带 `-lean` 后缀，和上面的 ImmortalWrt 版区分。
+
+- 源码：[coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) `master`
+  （2026-12-13 核实 ramips 内核 patchver 6.18；闭源包在 5.10.269
+  验证过可编，6.18 下 mt7603e/mt76x2e 能否编过待实测）
+- 无线：联发科闭源驱动 `kmod-mt7603e`（2.4G）+ `kmod-mt76x2e`（5G），
+  `luci-app-mtwifi` 管理，符号 `CONFIG_MTK_CHIP_MT7603E_MT7612E`。
+  开源 mt76 驱动与闭源不能同选（lede issue #12534），
+  `scripts/diy-lean-part2.sh` 会把设备 `DEVICE_PACKAGES` 里的
+  `kmod-mt7603 kmod-mt76x2` 摘掉，workflow defconfig 后逐项校验。
+- 只有默频 880MHz 单版本，不做超频（lean 未查到 MT7621 超频选项）。
+- 插件同 ImmortalWrt 版：Argon 默认、OpenClash（内核内置）、
+  OpenList2、TTYD、zram。OpenClash/TTYD/Argon 走 lean 自带 luci feed；
+  OpenList2 仍克隆 sbwml 的，但 lean packages feed 的 golang 已是
+  1.27.x（2026-12-13 核实），够 OpenList2 的 ≥1.25 要求，
+  不需要像 ImmortalWrt 版那样替换 golang。
+- 默认 LAN `192.168.2.1`、root 空密码（lean 的 default-settings
+  首启会设 root 密码，`files-lean` 的 `99-zzz-` uci-defaults
+  在它之后运行并清掉）。
+- WiFi 名 `1004` 双频无密码：闭源驱动不读 uci wireless，读 dat
+  配置文件（`/etc/wireless/mt7615/mt7615.1.dat` / `.2.dat`），
+  编译时把上游 dat 里的 `SSID1=OpenWrt_2G/5G` 改成 `1004`
+  （上游默认就是 `AuthMode=OPEN`、`RadioOn=1`）。开箱是否自动
+  广播 1004 待真机验证。
+- 和 ImmortalWrt 版互刷不要保留配置（无线配置格式不同）；
+  Breed 里刷 `-lean` 的 kernel1+rootfs0，或 LuCI 里不保留配置
+  刷 `-lean` sysupgrade。
