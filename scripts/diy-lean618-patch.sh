@@ -40,6 +40,35 @@ for spec in "mt7603e|mt7603_wifi_ap|mt7603_wifi" "mt7612e|mt76x2_ap|mt76x2"; do
   sed -i 's/\bPCI_DMA_TODEVICE\b/DMA_TO_DEVICE/g; s/\bPCI_DMA_FROMDEVICE\b/DMA_FROM_DEVICE/g' \
     "$src/os/linux/rt_rbus_pci_util.c"
 
+  # 5b) 旧 PCI DMA API -> DMA API（pci_*_consistent/map_single/unmap_single 内核已删，
+  #     第四轮 run 49159525517 实锤 mt7603e 挂于此；mt7612e 同形态一并改）
+  #     alloc/free 的 pPciDev 是 PPCI_DEV(struct pci_dev*)，map/unmap 的是 void* 需强转。
+  #     rt_linux.h 里 PCI_ALLOC/FREE_CONSISTENT 宏（当前无调用点）同步改，防其他文件启用。
+  python3 - "$src/os/linux/rt_rbus_pci_util.c" "$src/include/os/rt_linux.h" <<'PY'
+import sys
+util, hdr = sys.argv[1], sys.argv[2]
+s = open(util).read()
+s = s.replace('pci_alloc_consistent(pPciDev,', 'dma_alloc_coherent(&pPciDev->dev,')
+s = s.replace('pci_free_consistent(pPciDev,', 'dma_free_coherent(&pPciDev->dev,')
+s = s.replace('pci_map_single(pPciDev,', 'dma_map_single(&((struct pci_dev *)pPciDev)->dev,')
+s = s.replace('pci_unmap_single(pPciDev,', 'dma_unmap_single(&((struct pci_dev *)pPciDev)->dev,')
+open(util, 'w').write(s)
+s = open(hdr).read()
+s = s.replace('pci_alloc_consistent(_pci_dev,', 'dma_alloc_coherent(&(_pci_dev)->dev,')
+s = s.replace('pci_free_consistent(_pci_dev,', 'dma_free_coherent(&(_pci_dev)->dev,')
+if '#include <linux/dma-mapping.h>' not in s:
+    assert '#include <linux/pci.h>' in s, 'rt_linux.h 找不到 linux/pci.h，无法插入 dma-mapping.h'
+    s = s.replace('#include <linux/pci.h>', '#include <linux/pci.h>\n#include <linux/dma-mapping.h>', 1)
+open(hdr, 'w').write(s)
+PY
+  # 校验: 四个 dma_ 调用点齐全（alloc/free 各 2、map/unmap 各 1）
+  [ "$(grep -c 'dma_alloc_coherent(&pPciDev->dev,' "$src/os/linux/rt_rbus_pci_util.c")" = 2 ] &&
+  [ "$(grep -c 'dma_free_coherent(&pPciDev->dev,' "$src/os/linux/rt_rbus_pci_util.c")" = 2 ] &&
+  [ "$(grep -c 'dma_map_single(&((struct pci_dev \*)pPciDev)->dev,' "$src/os/linux/rt_rbus_pci_util.c")" = 1 ] &&
+  [ "$(grep -c 'dma_unmap_single(&((struct pci_dev \*)pPciDev)->dev,' "$src/os/linux/rt_rbus_pci_util.c")" = 1 ] &&
+  grep -q '#include <linux/dma-mapping.h>' "$src/include/os/rt_linux.h" ||
+    { echo "ERROR: $pkg DMA API 改动校验失败（调用点数量对不上）"; exit 1; }
+
   # 6) del_timer_sync -> timer_delete_sync（6.15 起）
   sed -i 's/\bdel_timer_sync\b/timer_delete_sync/g' "$src/os/linux/rt_linux.c"
 
@@ -53,12 +82,31 @@ s = re.sub(r'file_w->f_op->write\(file_w,', 'kernel_write(file_w,', s)
 open(p, 'w').write(s)
 PY
 
+  # 8) 预先修（当前默认配置不编译这些路径，防开关被打开时再挂一轮）:
+  #    netif_rx_ni 已删 -> netif_rx（mt7603 sniffer，SNIFFER_SUPPORT 默认关/未定义）
+  #    class_create 两参 -> 一参（6.4 起；mt7612 rbus，RT_CFG80211_SUPPORT 默认关）
+  #    access_ok 三参 -> 两参（ap_ioctl INF_AR9 守卫、ap_cfg NEIGHBORING_AP_STAT 守卫，均默认关）
+  [ -f "$src/sniffer/sniffer_radiotap.c" ] &&
+    sed -i 's/\bnetif_rx_ni(/netif_rx(/g' "$src/sniffer/sniffer_radiotap.c"
+  [ -f "$src/os/linux/rbus_main_dev.c" ] &&
+    sed -i 's/class_create(THIS_MODULE, /class_create(/g' "$src/os/linux/rbus_main_dev.c"
+  for f in "$src/os/linux/ap_ioctl.c" "$src/ap/ap_cfg.c"; do
+    [ -f "$f" ] && sed -i 's/access_ok(VERIFY_READ, /access_ok(/g; s/access_ok(VERIFY_WRITE, /access_ok(/g' "$f"
+  done
+
   # 校验: 已知坏形态不应残留（#if 0 里的 set_fs 除外，不查）
-  # 注意: RTMP_PCI_DMA_* 是驱动自有宏、osfd->f_op->write 在 <4.1 版本守卫内，都不是残留
-  if grep -rnE 'asm/unaligned\.h|mm_segment_t|\bPCI_DMA_(TO|FROM)DEVICE\b|del_timer_sync|file_w->f_op->write' \
+  # 注意: RTMP_PCI_DMA_* 是驱动自有宏、osfd->f_op->write 在 <4.1 版本守卫内，都不是残留；
+  #       linux_pci_map_single 是驱动自有函数名，\b 不会误伤
+  if grep -rnE 'asm/unaligned\.h|mm_segment_t|\bPCI_DMA_(TO|FROM)DEVICE\b|del_timer_sync|file_w->f_op->write|pci_alloc_consistent|pci_free_consistent|\bpci_map_single\(|\bpci_unmap_single\(' \
        "$src/include/os/rt_linux.h" "$src/os/linux/rt_linux.c" "$src/os/linux/rt_rbus_pci_util.c"; then
     echo "ERROR: $pkg 仍有未处理的旧 API 残留（见上）"; exit 1
   fi
+  for f in "$src/sniffer/sniffer_radiotap.c" "$src/os/linux/rbus_main_dev.c" \
+           "$src/os/linux/ap_ioctl.c" "$src/ap/ap_cfg.c"; do
+    if [ -f "$f" ] && grep -nE 'netif_rx_ni\(|class_create\(THIS_MODULE,|access_ok\(VERIFY_(READ|WRITE),' "$f"; then
+      echo "ERROR: $pkg $f 仍有未处理的旧 API 残留（见上）"; exit 1
+    fi
+  done
   echo "  [ok] $pkg 补丁完成"
 done
 
