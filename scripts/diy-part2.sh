@@ -2,9 +2,9 @@
 # Run inside the ImmortalWrt tree after feeds install, before make defconfig.
 set -e
 
-# Default LAN 192.168.5.1
-sed -i 's/192.168.1.1/192.168.5.1/g' package/base-files/files/bin/config_generate
-grep -q '192.168.5.1' package/base-files/files/bin/config_generate
+# Default LAN 192.168.2.1
+sed -i 's/192.168.1.1/192.168.2.1/g' package/base-files/files/bin/config_generate
+grep -q '192.168.2.1' package/base-files/files/bin/config_generate
 
 # Root with empty password on first boot
 sed -i 's/^root:[^:]*:/root::/' package/base-files/files/etc/shadow || true
