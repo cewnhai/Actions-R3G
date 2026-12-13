@@ -65,9 +65,15 @@
 另一条编译线，workflow `build-lean.yml` 手动触发，Release tag
 `r3g-lean-<run>`，文件名带 `-lean` 后缀，和上面的 ImmortalWrt 版区分。
 
-- 源码：[coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) `master`
-  （2026-12-13 核实 ramips 内核 patchver 6.18；闭源包在 5.10.269
-  验证过可编，6.18 下 mt7603e/mt76x2e 能否编过待实测）
+- 源码：[coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) 钉在
+  commit `f1a2fa877daa56ec5aff2525c3cbcaa3806b4cd8`（2026-11-01，
+  ramips 迁 Linux 6.18 的提交 `ceb680a` 的父提交）。该 commit 上
+  ramips 内核还是 5.10（5.10.273），闭源包在 5.10.269 验证过可编
+  （lede issue #12534）；`master` 已是 6.18，闭源驱动编不过
+  （run 49126666021 实锤 `rtmp_type.h` 基础类型报错），所以不能跟
+  master。feeds 不钉：该 commit 的 `feeds.conf.default` 指向
+  coolsnowwolf/packages `master` + coolsnowwolf/luci `openwrt-25.12`，
+  和失败那次编译插件用的同一套 feed。
 - 无线：联发科闭源驱动 `kmod-mt7603e`（2.4G）+ `kmod-mt76x2e`（5G），
   `luci-app-mtwifi` 管理，符号 `CONFIG_MTK_CHIP_MT7603E_MT7612E`。
   开源 mt76 驱动与闭源不能同选（lede issue #12534），
@@ -77,8 +83,9 @@
 - 插件同 ImmortalWrt 版：Argon 默认、OpenClash（内核内置）、
   OpenList2、TTYD、zram。OpenClash/TTYD/Argon 走 lean 自带 luci feed；
   OpenList2 仍克隆 sbwml 的，但 lean packages feed 的 golang 已是
-  1.27.x（2026-12-13 核实），够 OpenList2 的 ≥1.25 要求，
-  不需要像 ImmortalWrt 版那样替换 golang。
+  1.27.4（2026-12-14 核实），够 OpenList2 的 ≥1.25 要求，
+  不需要像 ImmortalWrt 版那样替换 golang；`diy-lean-part2.sh`
+  会硬校验 golang ≥1.25，feed 哪天降级直接报错而不是编一半挂。
 - 默认 LAN `192.168.2.1`、root 空密码（lean 的 default-settings
   首启会设 root 密码，`files-lean` 的 `99-zzz-` uci-defaults
   在它之后运行并清掉）。
