@@ -1,0 +1,45 @@
+#!/bin/sh
+# First-boot defaults for the lean closed-driver R3G build.
+# Named 99-zzz-* so it runs after lean's 99-default-settings.
+
+# lean default-settings sets a root password; clear it (empty password,
+# same as the ImmortalWrt build)
+sed -i 's/^root:[^:]*:/root::/' /etc/shadow
+
+# Argon as default theme
+uci -q set luci.themes.Argon=/luci-static/argon
+uci -q set luci.main.mediaurlbase=/luci-static/argon
+
+# LuCI session timeout 24h
+uci -q get luci.sauth.sessiontime >/dev/null 2>&1 || {
+    uci add luci internal >/dev/null
+    uci rename "luci.@internal[-1]=sauth"
+    uci set luci.sauth.sessionpath='/tmp/luci-sessions'
+}
+uci -q set luci.sauth.sessiontime=86400
+uci -q commit luci
+
+# Software flow offloading on if the firewall supports the option
+uci -q set firewall.@defaults[0].flow_offloading='1'
+uci -q commit firewall
+
+# zram swap 64MB (256MB RAM, OpenClash + OpenList2 OOM safety net)
+uci -q set system.@system[0].zram_size_mb='64'
+uci -q commit system
+
+# OpenClash: record the built-in core architecture
+uci -q set openclash.config.core_version='linux-mipsle-softfloat'
+uci -q commit openclash
+
+# WiFi: closed driver reads dat profiles, not uci wireless.
+# SSID 1004/open is baked into the dat files at build time
+# (diy-lean-part2.sh); this is only a fallback in case the dat
+# files on flash still carry the upstream OpenWrt_2G/5G names.
+# NOTE: the driver loads in preinit, so a change here may only
+# take effect after a reboot or wifi restart. 待真机验证.
+for dat in /etc/wireless/mt7615/mt7615.1.dat \
+           /etc/wireless/mt7615/mt7615.2.dat; do
+    [ -f "$dat" ] && sed -i 's/^SSID1=.*/SSID1=1004/' "$dat"
+done
+
+exit 0
