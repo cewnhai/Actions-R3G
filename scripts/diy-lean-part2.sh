@@ -42,13 +42,23 @@ for dat in package/lean/mt/drivers/mt_wifi/files/mt7603.dat \
   grep -E '^(SSID1|AuthMode|EncrypType|RadioOn)=' "$dat"
 done
 
-# OpenList2 needs golang >= 1.25. lean's packages feed golang is
-# already newer than that (1.27.x when checked 2026-12-13), so no
-# sbwml golang replacement like the ImmortalWrt build. Print the
-# version so a future feed downgrade is visible in the build log.
+# OpenList2 needs golang >= 1.25. The lede tree is pinned
+# (f1a2fa87, ramips kernel 5.10) but feeds are not: feeds.conf.default
+# there points to coolsnowwolf/packages master, whose golang is
+# 1.27.4 (checked 2026-12-14), so no sbwml golang replacement like
+# the ImmortalWrt build. Hard-fail if the feed golang ever drops
+# below 1.25 instead of dying mid-compile.
 echo "=== golang feed version ==="
 grep -E 'GO_VERSION_MAJOR_MINOR|GO_VERSION_PATCH' \
-  feeds/packages/lang/golang/golang/Makefile | head -5 || true
+  feeds/packages/lang/golang/golang/Makefile | head -5
+go_mm="$(sed -n 's/^GO_VERSION_MAJOR_MINOR:=//p' \
+  feeds/packages/lang/golang/golang/Makefile | head -n 1)"
+test -n "$go_mm"
+awk -v v="$go_mm" 'BEGIN { split(v, a, ".");
+  if (a[1] > 1 || (a[1] == 1 && a[2] >= 25)) exit 0; exit 1 }' || {
+  echo "ERROR: feed golang $go_mm < 1.25, OpenList2 will not build" >&2
+  exit 1; }
+echo "golang $go_mm >= 1.25 OK"
 
 # Built-in OpenClash Meta core (mipsle-softfloat for MT7621/mipsel_24kc),
 # same as the ImmortalWrt build.
