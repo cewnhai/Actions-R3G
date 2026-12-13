@@ -143,6 +143,10 @@ jobs:
       - name: Pre-compile closed wifi drivers
         working-directory: ./openwrt
         run: |
+          # Host tools first: package compile alone does not build
+          # staging_dir/host tools (libdeflate-gzip missing, run #1).
+          make tools/install -j$(nproc) || make tools/install V=s
+          make toolchain/install -j$(nproc) || make toolchain/install V=s
           make package/lean/mt/drivers/mt7603e/compile V=s
           make package/lean/mt/drivers/mt7612e/compile V=s
           echo "=== closed drivers built OK on 6.18 ==="
