@@ -1,5 +1,7 @@
 #!/bin/bash
 # Run inside the lean lede tree before feeds update.
+# Tree is pinned at f1a2fa87 (ramips kernel 5.10, see build-lean.yml);
+# feeds are not pinned (packages master, luci openwrt-25.12).
 # OpenClash/TTYD/Argon come from lean's own luci feed, so the only
 # third-party package cloned here is OpenList2.
 set -ex
