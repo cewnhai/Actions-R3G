@@ -97,3 +97,26 @@
 - 和 ImmortalWrt 版互刷不要保留配置（无线配置格式不同）；
   Breed 里刷 `-lean` 的 kernel1+rootfs0，或 LuCI 里不保留配置
   刷 `-lean` sysupgrade。
+
+## lean618 版（master 6.18 + 闭源驱动补丁 + 超频，进取版）
+
+- workflow `.github/workflows/build-lean618.yml`：clone lede
+  `master` 不钉版本（ramips 内核 6.18），产物文件名带
+  `-lean618` 后缀，Release tag `r3g-lean618-<run>`。
+- 闭源驱动在 6.18 编不过的根源是 `-D` 宏全在 `EXTRA_CFLAGS`
+  里、现代 kbuild 不认；`scripts/diy-lean618-patch.sh` 把同树
+  mt7615d 官方 `patches-6.18` 的修法平移到 mt7603e/mt7612e
+  （`ccflags-y += $(EXTRA_CFLAGS)` 等五类改动），就地改源码。
+  workflow 会先单独编两个驱动包（`V=s`）快速暴露报错，过了
+  再编全固件。预计可能要几轮迭代，编过把握约六到七成，
+  运行时无线表现待真机验证。
+- CPU 超频 880→1100MHz：`scripts/apply-oc1100-lean618.sh`
+  生成内核补丁进 `target/linux/ramips/patches-6.18/`，逻辑同
+  ImmortalWrt 版（fbdiv 43→54、PLL 0x362、只在原厂时钟设置
+  精确匹配时生效）；已对上游 Linux v6.18 的 `clk-mt7621.c`
+  实测补丁可干净应用，lede 的 QWRT 6.18 内核若有差异靠
+  patch fuzz 兜底。稳定性看体质/散热，Breed 重刷是回滚。
+- 其余同 pin 版：Argon、OpenClash（内核内置）、OpenList2、
+  TTYD、LAN `192.168.2.1`、root 空密码、WiFi `1004` 双频
+  无密码（dat 改 SSID，master 树 dat 路径/默认已核对一致）。
+  pin 5.10 版（`build-lean.yml`）是保底，两版互刷不保留配置。
