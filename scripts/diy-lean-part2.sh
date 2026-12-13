@@ -60,6 +60,42 @@ awk -v v="$go_mm" 'BEGIN { split(v, a, ".");
   exit 1; }
 echo "golang $go_mm >= 1.25 OK"
 
+# procd vs 5.10 kernel headers (run 49142707980):
+# The pinned tree ships procd 2026-06-17, whose jail/seccomp-oci.c
+# (built for procd-seccomp, a default package when CONFIG_SECCOMP is
+# on) references AUDIT_ARCH_LOONGARCH64. That macro entered the
+# kernel UAPI with LoongArch in 5.19, so the 5.10 headers this
+# build uses do not define it and procd fails to compile.
+# Guard the loongarch branch instead of dropping procd-seccomp
+# (keeps libpreload-seccomp/utrace) or -D-defining the macro
+# (redefinition risk under -Werror if headers ever provide it).
+# On mipsel the branch is never taken; returning 0 matches the
+# unknown-architecture path. Patch context verified against
+# procd PKG_SOURCE_VERSION 60fdbf00 (2026-06-17).
+test -d package/system/procd/patches
+grep -q 'PKG_SOURCE_DATE:=2026-06-17' package/system/procd/Makefile || {
+  echo "ERROR: procd version changed, re-verify seccomp-oci patch" >&2
+  exit 1; }
+cat > package/system/procd/patches/999-fix-audit-arch-loongarch64.patch <<'PATCHEOF'
+--- a/jail/seccomp-oci.c
++++ b/jail/seccomp-oci.c
+@@ -120,7 +120,11 @@
+ 	else if (!strcmp(archname, "SCMP_ARCH_AARCH64"))
+ 		return AUDIT_ARCH_AARCH64;
+ 	else if (!strcmp(archname, "SCMP_ARCH_LOONGARCH64"))
++#ifdef AUDIT_ARCH_LOONGARCH64
+ 		return AUDIT_ARCH_LOONGARCH64;
++#else
++		return 0;
++#endif
+ 	else if (!strcmp(archname, "SCMP_ARCH_MIPS"))
+ 		return AUDIT_ARCH_MIPS;
+ 	else if (!strcmp(archname, "SCMP_ARCH_MIPS64"))
+PATCHEOF
+grep -q 'AUDIT_ARCH_LOONGARCH64' \
+  package/system/procd/patches/999-fix-audit-arch-loongarch64.patch
+echo "procd seccomp-oci loongarch guard patch installed"
+
 # Built-in OpenClash Meta core (mipsle-softfloat for MT7621/mipsel_24kc),
 # same as the ImmortalWrt build.
 mkdir -p files/etc/openclash/core
