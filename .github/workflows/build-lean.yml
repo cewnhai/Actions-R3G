@@ -8,7 +8,17 @@ on:
 
 env:
   REPO_URL: https://github.com/coolsnowwolf/lede
-  REPO_BRANCH: master
+  # Pinned to the last commit before ramips migrated to Linux 6.18
+  # (ceb680a, 2026-11-01). At this commit ramips KERNEL_PATCHVER is
+  # still 5.10 (5.10.273), the kernel line the closed MT7603E/MT7612E
+  # drivers are verified to build on (lede issue #12534, 5.10.269).
+  # On master (6.18) the closed drivers fail to compile
+  # (run 49126666021: unknown type name VOID/UCHAR/... in rtmp_type.h).
+  # Feeds are NOT pinned: feeds.conf.default at this commit points to
+  # coolsnowwolf/packages (master) and coolsnowwolf/luci
+  # (openwrt-25.12), same feeds the failed run already built the
+  # plugins against.
+  REPO_COMMIT: f1a2fa877daa56ec5aff2525c3cbcaa3806b4cd8
   CONFIG_FILE: configs/r3g-lean.config
   TZ: Asia/Shanghai
 
@@ -45,13 +55,23 @@ jobs:
           python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
           upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd file
 
-      - name: Clone lean lede source
+      - name: Clone lean lede source (pinned commit)
         run: |
           sudo timedatectl set-timezone "$TZ"
           echo "BUILD_DATE=$(date +'%Y%m%d-%H%M%S')" >> "$GITHUB_ENV"
-          git clone --depth 1 "$REPO_URL" -b "$REPO_BRANCH" openwrt
-          cd openwrt && git log -1 --format='lede %H %ci %s'
-          grep KERNEL_PATCHVER target/linux/ramips/Makefile || true
+          # Fetch only the pinned commit (GitHub allows fetch by SHA)
+          git init openwrt
+          cd openwrt
+          git remote add origin "$REPO_URL"
+          git fetch --depth 1 origin "$REPO_COMMIT"
+          git checkout --detach FETCH_HEAD
+          git log -1 --format='lede %H %ci %s'
+          grep KERNEL_PATCHVER target/linux/ramips/Makefile
+          # Fail loudly if the pin ever stops being the 5.10 tree the
+          # closed drivers need (KERNEL_TESTING_PATCHVER may be newer,
+          # that is fine as long as it is not selected)
+          grep -q '^KERNEL_PATCHVER:=5.10$' target/linux/ramips/Makefile || {
+            echo "ERROR: ramips KERNEL_PATCHVER is not 5.10" >&2; exit 1; }
 
       - name: DIY part 1 (third-party packages)
         run: |
@@ -171,7 +191,10 @@ jobs:
           files: firmware/*
           body: |
             Xiaomi Mi Router 3G v1 (MT7621, 128MB NAND, 256MB RAM) firmware.
-            Source: coolsnowwolf/lede master, device xiaomi_mi-router-3g.
+            Source: coolsnowwolf/lede pinned at
+            f1a2fa877daa56ec5aff2525c3cbcaa3806b4cd8 (2026-11-01, last
+            commit before ramips moved to Linux 6.18; ramips kernel
+            5.10.273), device xiaomi_mi-router-3g.
             Closed-source MTK wifi driver (kmod-mt7603e + kmod-mt76x2e,
             luci-app-mtwifi), stock 880MHz only, no overclock variant.
             Breed flash: kernel1 + rootfs0 (both -lean). sysupgrade for
