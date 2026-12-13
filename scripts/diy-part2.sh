@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run inside the ImmortalWrt tree after feeds install, before make defconfig.
-set -e
+set -ex
 
 # Default LAN 192.168.2.1
 sed -i 's/192.168.1.1/192.168.2.1/g' package/base-files/files/bin/config_generate
@@ -14,10 +14,12 @@ sed -i 's/^root:[^:]*:/root::/' package/base-files/files/etc/shadow || true
 # (feeds install already symlinked package/feeds/packages/golang to this path)
 rm -rf feeds/packages/lang/golang
 git clone --depth 1 https://github.com/sbwml/packages_lang_golang -b 26.x feeds/packages/lang/golang
-test -f feeds/packages/lang/golang/Makefile
+# sbwml repo root has no Makefile: the package Makefile is in golang/ subdir
+# (it includes ../golang-*.mk), so the real path has golang twice.
+test -f feeds/packages/lang/golang/golang/Makefile
 echo "=== golang feed version ==="
-grep -E 'GO_VERSION_MAJOR|GO_VERSION_MINOR|GO_VERSION_PATCH|PKG_VERSION' \
-  feeds/packages/lang/golang/Makefile | head -5 || true
+grep -E 'GO_VERSION_MAJOR_MINOR|GO_VERSION_PATCH|PKG_VERSION' \
+  feeds/packages/lang/golang/golang/Makefile | head -5 || true
 
 # Built-in OpenClash Meta core (mipsle-softfloat for MT7621/mipsel_24kc),
 # so it works without a first download and does not eat overlay space.
