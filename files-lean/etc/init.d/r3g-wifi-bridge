@@ -1,0 +1,47 @@
+#!/bin/sh /etc/rc.common
+# Bridge closed-driver AP interfaces (ra0 = 2.4G, rai0 = 5G) into
+# br-lan at boot. On the lean closed-driver build they come up
+# unbridged (br-lan only had lan1/lan2, verified 2026-12-18):
+# phones associate but get no IP, and wifi looks off after reboot.
+# Manual ifconfig up + brctl addif fixed it; this does it on boot.
+#
+# ApCli relay interfaces (apcli0/apclii0) are deliberately NOT
+# bridged: this router runs as a secondary router with its own
+# LAN segment, so the relay uplink must stay on the WAN side.
+# Bridging it into br-lan would merge the two segments and clash
+# DHCP servers.
+
+START=99
+STOP=10
+
+bridge_one() {
+    ifc="$1"
+    [ -d "/sys/class/net/$ifc" ] || return 1
+    ifconfig "$ifc" up 2>/dev/null
+    [ -d "/sys/class/net/br-lan" ] || return 1
+    [ -e "/sys/class/net/br-lan/brif/$ifc" ] && return 0
+    brctl addif br-lan "$ifc" 2>/dev/null
+    [ -e "/sys/class/net/br-lan/brif/$ifc" ]
+}
+
+start() {
+    (
+        # Interfaces may appear late (driver load order); retry
+        # for up to ~2 minutes, exit as soon as both are bridged.
+        tries=0
+        while [ "$tries" -lt 60 ]; do
+            ok=1
+            for ifc in ra0 rai0; do
+                bridge_one "$ifc" || ok=0
+            done
+            [ "$ok" = 1 ] && break
+            tries=$((tries + 1))
+            sleep 2
+        done
+        logger -t r3g-wifi-bridge "done tries=$tries ok=$ok"
+    ) &
+}
+
+stop() {
+    :
+}
