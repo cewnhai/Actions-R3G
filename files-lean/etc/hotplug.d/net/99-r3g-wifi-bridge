@@ -1,0 +1,17 @@
+#!/bin/sh
+# Re-bridge closed-driver AP interfaces if they (re)appear after
+# boot (late driver load, wifi restart). Idempotent; ApCli relay
+# interfaces intentionally excluded (WAN side, see init script).
+case "$ACTION" in
+    add)
+        case "$INTERFACE" in
+            ra0|rai0)
+                ifconfig "$INTERFACE" up 2>/dev/null
+                if [ -d /sys/class/net/br-lan ] && \
+                   [ ! -e "/sys/class/net/br-lan/brif/$INTERFACE" ]; then
+                    brctl addif br-lan "$INTERFACE" 2>/dev/null
+                fi
+                ;;
+        esac
+        ;;
+esac
