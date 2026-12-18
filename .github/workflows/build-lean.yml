@@ -5,6 +5,9 @@ permissions:
 
 on:
   workflow_dispatch:
+  schedule:
+    # 每周四北京时间 16:00（UTC 08:00）
+    - cron: '0 8 * * 4'
 
 env:
   REPO_URL: https://github.com/coolsnowwolf/lede
