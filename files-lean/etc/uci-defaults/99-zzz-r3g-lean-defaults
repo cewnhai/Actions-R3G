@@ -6,9 +6,27 @@
 # same as the ImmortalWrt build)
 sed -i 's/^root:[^:]*:/root::/' /etc/shadow
 
-# Argon as default theme
+# Default theme: Maofan where installed (pin line), Argon otherwise
+# (lean618 line shares this files-lean overlay but does not ship
+# Maofan; pointing mediaurlbase at a missing theme would break LuCI).
+# Argon stays registered either way so it remains switchable.
 uci -q set luci.themes.Argon=/luci-static/argon
-uci -q set luci.main.mediaurlbase=/luci-static/argon
+if [ -d /www/luci-static/maofan ]; then
+    uci -q set luci.themes.Maofan=/luci-static/maofan
+    uci -q set luci.main.mediaurlbase=/luci-static/maofan
+else
+    uci -q set luci.main.mediaurlbase=/luci-static/argon
+fi
+
+# Maofan collector OFF by default: its iwinfo queries crashed rpcd
+# on the user's RAX3000M closed-driver wifi. Dashboard still works
+# on page load; wifi_query=cli keeps even that out of rpcd (standalone
+# /usr/bin/iwinfo process instead of ubus iwinfo).
+if [ -f /etc/config/maofan ]; then
+    uci -q set maofan.main.collector='0'
+    uci -q set maofan.main.wifi_query='cli'
+    uci -q commit maofan
+fi
 
 # LuCI session timeout 24h
 uci -q get luci.sauth.sessiontime >/dev/null 2>&1 || {
@@ -41,5 +59,10 @@ for dat in /etc/wireless/mt7615/mt7615.1.dat \
            /etc/wireless/mt7615/mt7615.2.dat; do
     [ -f "$dat" ] && sed -i 's/^SSID1=.*/SSID1=1004/' "$dat"
 done
+
+# TTYD: no login prompt, straight to root shell (user request;
+# LAN only, do not port-forward 7681)
+uci -q set ttyd.@ttyd[0].command='/bin/login -f root'
+uci -q commit ttyd
 
 exit 0
