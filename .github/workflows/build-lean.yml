@@ -107,6 +107,7 @@ jobs:
             CONFIG_PACKAGE_luci-app-openlist2 \
             CONFIG_PACKAGE_openlist2 \
             CONFIG_PACKAGE_luci-app-ttyd \
+            CONFIG_PACKAGE_luci-app-autoreboot \
             CONFIG_PACKAGE_zram-swap; do
             if grep -q "^${sym}=y" .config; then
               echo "OK  $sym=y"
@@ -121,6 +122,31 @@ jobs:
             CONFIG_PACKAGE_kmod-mt76x2; do
             if grep -q "^${sym}=y" .config; then
               echo "CONFLICT  $sym=y (open driver must not coexist with closed)" >&2
+              fail=1
+            else
+              echo "OK  $sym not selected"
+            fi
+          done
+          echo "=== verify slimmed-out DEFAULT_PACKAGES apps NOT selected ==="
+          for sym in \
+            CONFIG_PACKAGE_luci-app-ssr-plus \
+            CONFIG_PACKAGE_luci-app-ddns \
+            CONFIG_PACKAGE_luci-app-nlbwmon \
+            CONFIG_PACKAGE_luci-app-wol \
+            CONFIG_PACKAGE_luci-app-upnp \
+            CONFIG_PACKAGE_luci-app-vlmcsd \
+            CONFIG_PACKAGE_luci-app-vsftpd \
+            CONFIG_PACKAGE_luci-app-arpbind \
+            CONFIG_PACKAGE_luci-app-filetransfer \
+            CONFIG_PACKAGE_luci-app-accesscontrol \
+            CONFIG_PACKAGE_luci-app-turboacc \
+            CONFIG_PACKAGE_luci-theme-design \
+            CONFIG_PACKAGE_luci-app-design-config \
+            CONFIG_PACKAGE_coremark \
+            CONFIG_PACKAGE_ddns-scripts_aliyun \
+            CONFIG_PACKAGE_ddns-scripts_dnspod; do
+            if grep -q "^${sym}=y" .config; then
+              echo "UNWANTED  $sym=y (slimmed out in config, defconfig revived it)" >&2
               fail=1
             else
               echo "OK  $sym not selected"
@@ -201,6 +227,7 @@ jobs:
             LuCI upgrades; do not keep settings when switching between
             this and the ImmortalWrt build (wifi config format differs).
             Argon theme, OpenClash (built-in mipsle-softfloat core) +
-            OpenList2 + TTYD only.
+            OpenList2 + TTYD + scheduled reboot only
+            (lede DEFAULT_PACKAGES extras slimmed out in config).
             Default LAN 192.168.2.1, root with empty password,
             WiFi SSID 1004 (open, both bands, set in driver dat files).
