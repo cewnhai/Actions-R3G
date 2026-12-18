@@ -73,3 +73,58 @@ chmod +x files/etc/openclash/core/clash_meta
 # Fail the build if the downloaded core is not a MIPS binary
 file files/etc/openclash/core/clash_meta | tee /dev/stderr | grep -qi 'MIPS'
 rm -rf "$tmp"
+
+# mtwifi page beautification (2026-12-18, user request): the
+# luci-app-mtwifi templates (package/lean/mt/luci-app-mtwifi/luasrc/
+# view/admin_mtk/*.htm) ship no CSS of their own and render with
+# stock cbi-* classes, which looks dated next to the maofan theme.
+# Inject one <link> to /luci-static/mtwifi-beauty.css (shipped via
+# the files-lean overlay: files-lean/www/luci-static/) right after
+# <%+header%> in all four templates. CSS-only, no template logic
+# touched; if upstream ever drops the header anchor this fails the
+# build loudly instead of silently shipping the old look.
+for htm in package/lean/mt/luci-app-mtwifi/luasrc/view/admin_mtk/mtk_wifi_overview.htm \
+           package/lean/mt/luci-app-mtwifi/luasrc/view/admin_mtk/mtk_wifi_apcli.htm \
+           package/lean/mt/luci-app-mtwifi/luasrc/view/admin_mtk/mtk_wifi_dev_cfg.htm \
+           package/lean/mt/luci-app-mtwifi/luasrc/view/admin_mtk/mtk_wifi_vif_cfg.htm; do
+  test -f "$htm"
+  grep -q '<%+header%>' "$htm" || {
+    echo "ERROR: no <%+header%> anchor in $htm, mtwifi-beauty link not injected" >&2
+    exit 1; }
+  if ! grep -q 'mtwifi-beauty.css' "$htm"; then
+    sed -i 's|<%+header%>|<%+header%>\n<link rel="stylesheet" href="/luci-static/mtwifi-beauty.css" />|' "$htm"
+  fi
+  grep -q 'mtwifi-beauty.css' "$htm"
+done
+echo "mtwifi-beauty.css link injected into admin_mtk templates"
+
+# DFS channel support for mt7612e closed driver (2026-12-19):
+# upstream package/lean/mt/drivers/mt7612e never exposes AP_DFS:
+# Makefile PKG_KCONFIG lacks AP_DFS and config.in lacks
+# MT76X2E_AP_DFS, so driver CONFIG_AP_DFS is always empty,
+# DFS_SUPPORT undefined, and the 5G channel table misses DFS
+# channels 52-64 (site survey skips them, ApCli cannot relay an
+# upstream AP on ch56). Add both; config defaults y so defconfig
+# picks it up. Anchors checked, build fails loudly if upstream
+# layout changes.
+mt7612e_mk=package/lean/mt/drivers/mt7612e/Makefile
+mt7612e_cfg=package/lean/mt/drivers/mt7612e/config.in
+test -f "$mt7612e_mk"
+test -f "$mt7612e_cfg"
+grep -q '^PKG_KCONFIG:=' "$mt7612e_mk" || {
+  echo "ERROR: no PKG_KCONFIG anchor in $mt7612e_mk, AP_DFS not added" >&2
+  exit 1; }
+if ! grep -qw 'AP_DFS' "$mt7612e_mk"; then
+  sed -i '/^PKG_KCONFIG:=/,/^$/ s/AP_TXBF_SUPPORT/AP_TXBF_SUPPORT AP_DFS/' "$mt7612e_mk"
+fi
+grep -qw 'AP_DFS' "$mt7612e_mk" || {
+  echo "ERROR: AP_DFS still missing in $mt7612e_mk after patch" >&2
+  exit 1; }
+if ! grep -q '^config MT76X2E_AP_DFS$' "$mt7612e_cfg"; then
+  grep -q '^endif$' "$mt7612e_cfg" || {
+    echo "ERROR: no endif anchor in $mt7612e_cfg, MT76X2E_AP_DFS not added" >&2
+    exit 1; }
+  sed -i 's/^endif$/config MT76X2E_AP_DFS\n\tbool\n\tdefault y\n\nendif/' "$mt7612e_cfg"
+fi
+grep -q '^config MT76X2E_AP_DFS$' "$mt7612e_cfg"
+echo "mt7612e AP_DFS enabled (PKG_KCONFIG + MT76X2E_AP_DFS default y)"
