@@ -132,7 +132,7 @@ jobs:
           for kind in kernel1 rootfs0 sysupgrade; do
             src="$(ls *xiaomi_mi-router-3g-squashfs-${kind}.bin)"
             test -n "$src"
-            cp -v "$src" "$GITHUB_WORKSPACE/firmware/${src%.bin}-${FREQ}.bin"
+            cp -v "$src" "$GITHUB_WORKSPACE/firmware/${src%.bin}-${FREQ}-${BUILD_DATE}.bin"
           done
           cd "$GITHUB_WORKSPACE/firmware"
           ls -lh
