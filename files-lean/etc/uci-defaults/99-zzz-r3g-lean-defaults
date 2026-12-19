@@ -64,6 +64,7 @@ done
 
 # TTYD: no login prompt, straight to root shell (user request;
 # LAN only, do not port-forward 7681)
+uci -q get ttyd.@ttyd[0] >/dev/null 2>&1 || uci add ttyd ttyd >/dev/null
 uci -q set ttyd.@ttyd[0].command='/bin/login -f root'
 uci -q commit ttyd
 
