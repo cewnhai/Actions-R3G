@@ -55,9 +55,11 @@ uci -q commit openclash
 # files on flash still carry the upstream OpenWrt_2G/5G names.
 # NOTE: the driver loads in preinit, so a change here may only
 # take effect after a reboot or wifi restart. 待真机验证.
+# uci-defaults re-run after keep-settings sysupgrade too, so only
+# rename a stock SSID; a name the user set must survive upgrades.
 for dat in /etc/wireless/mt7615/mt7615.1.dat \
            /etc/wireless/mt7615/mt7615.2.dat; do
-    [ -f "$dat" ] && sed -i 's/^SSID1=.*/SSID1=1004/' "$dat"
+    [ -f "$dat" ] && sed -i 's/^SSID1=\(OpenWrt[^=]*\|ImmortalWrt[^=]*\)$/SSID1=1004/' "$dat"
 done
 
 # TTYD: no login prompt, straight to root shell (user request;
