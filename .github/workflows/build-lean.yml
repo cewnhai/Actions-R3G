@@ -91,6 +91,7 @@ jobs:
       - name: Load config, DIY part 2, defconfig
         run: |
           cp "$CONFIG_FILE" openwrt/.config
+          mv files-lean/etc/uci-defaults/99-zzz-r3g-lean-defaults files-lean/etc/uci-defaults/99-zzz-r3g-lean-defaults-${BUILD_DATE}
           cp -r files-lean openwrt/files
           chmod +x "$GITHUB_WORKSPACE/scripts/diy-lean-part2.sh"
           cd openwrt
