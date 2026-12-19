@@ -76,4 +76,11 @@ if [ -f /etc/init.d/r3g-wifi-bridge ]; then
     /etc/init.d/r3g-wifi-bridge start
 fi
 
+# Preserve OpenClash/OpenList data across keep-settings sysupgrade:
+# their packages register no conffiles for these dirs, so sysupgrade
+# would drop nodes/subscriptions and mounts without these entries.
+for p in /etc/openclash/config/ /etc/openclash/custom/ /etc/openclash/rule_provider/ /etc/openclash/proxy_provider/ /etc/openlist2/ /etc/ddnsto/; do
+    grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
+done
+
 exit 0
