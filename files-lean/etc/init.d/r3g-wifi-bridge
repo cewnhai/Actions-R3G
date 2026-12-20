@@ -10,6 +10,13 @@
 # LAN segment, so the relay uplink must stay on the WAN side.
 # Bridging it into br-lan would merge the two segments and clash
 # DHCP servers.
+#
+# Kernel 6.18 (lean618): bringing rai0 (5G) up crashes/reboots
+# the whole router (known closed-driver issue, verified
+# 2026-12-18/20; 2.4G ra0 is fine). Auto-upping rai0 at boot
+# therefore boot-loops the device. On 6.18 only bridge ra0
+# and leave rai0 down for manual testing; 5.10 pin line keeps
+# both interfaces.
 
 START=99
 STOP=10
@@ -31,7 +38,11 @@ start() {
         tries=0
         while [ "$tries" -lt 60 ]; do
             ok=1
-            for ifc in ra0 rai0; do
+            case "$(uname -r)" in
+                6.18*) ifcs="ra0" ;;
+                *)     ifcs="ra0 rai0" ;;
+            esac
+            for ifc in $ifcs; do
                 bridge_one "$ifc" || ok=0
             done
             [ "$ok" = 1 ] && break
