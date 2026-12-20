@@ -2,10 +2,15 @@
 # Re-bridge closed-driver AP interfaces if they (re)appear after
 # boot (late driver load, wifi restart). Idempotent; ApCli relay
 # interfaces intentionally excluded (WAN side, see init script).
+# Kernel 6.18 (lean618): rai0 up crashes the router, so its
+# add events are ignored there (see init script).
 case "$ACTION" in
     add)
         case "$INTERFACE" in
             ra0|rai0)
+                case "$(uname -r)" in
+                    6.18*) [ "$INTERFACE" = rai0 ] && exit 0 ;;
+                esac
                 ifconfig "$INTERFACE" up 2>/dev/null
                 if [ -d /sys/class/net/br-lan ] && \
                    [ ! -e "/sys/class/net/br-lan/brif/$INTERFACE" ]; then
