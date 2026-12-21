@@ -91,7 +91,6 @@ jobs:
       - name: Load config, DIY part 2, defconfig
         run: |
           cp "$CONFIG_FILE" openwrt/.config
-          mv files-lean/etc/uci-defaults/99-zzz-r3g-lean-defaults files-lean/etc/uci-defaults/99-zzz-r3g-lean-defaults-${BUILD_DATE}
           cp -r files-lean openwrt/files
           chmod +x "$GITHUB_WORKSPACE/scripts/diy-lean-part2.sh"
           cd openwrt
@@ -153,7 +152,8 @@ jobs:
             CONFIG_PACKAGE_luci-app-design-config \
             CONFIG_PACKAGE_coremark \
             CONFIG_PACKAGE_ddns-scripts_aliyun \
-            CONFIG_PACKAGE_ddns-scripts_dnspod; do
+            CONFIG_PACKAGE_ddns-scripts_dnspod \
+            CONFIG_PACKAGE_kmod-mediatek-hnat; do
             if grep -q "^${sym}=y" .config; then
               echo "UNWANTED  $sym=y (slimmed out in config, defconfig revived it)" >&2
               fail=1
