@@ -98,6 +98,9 @@ for htm in package/lean/mt/luci-app-mtwifi/luasrc/view/admin_mtk/mtk_wifi_overvi
 done
 echo "mtwifi-beauty.css link injected into admin_mtk templates"
 
+# DIAG 2026-12-22: DFS injection disabled for 5G crash diagnosis
+# (exclude DFS as variable; re-enable by removing if false/fi)
+if false; then
 # DFS channel support for mt7612e closed driver (2026-12-19):
 # upstream package/lean/mt/drivers/mt7612e never exposes AP_DFS:
 # Makefile PKG_KCONFIG lacks AP_DFS and config.in lacks
@@ -128,3 +131,4 @@ if ! grep -q '^config MT76X2E_AP_DFS$' "$mt7612e_cfg"; then
 fi
 grep -q '^config MT76X2E_AP_DFS$' "$mt7612e_cfg"
 echo "mt7612e AP_DFS enabled (PKG_KCONFIG + MT76X2E_AP_DFS default y)"
+fi
