@@ -37,8 +37,14 @@ uci -q get luci.sauth.sessiontime >/dev/null 2>&1 || {
 uci -q set luci.sauth.sessiontime=86400
 uci -q commit luci
 
-# Software flow offloading on if the firewall supports the option
-uci -q set firewall.@defaults[0].flow_offloading='1'
+# Flow offloading OFF by default (2026-12-21 device-verified:
+# with it on, WiFi clients could not reach the internet/LuCI on
+# lean618; HNAT module itself is deselected in the configs).
+# uci-defaults re-run on keep-settings sysupgrade, so this also
+# resets a user-enabled setting after upgrade -- accepted
+# tradeoff: re-enabling it re-breaks WiFi return traffic.
+uci -q set firewall.@defaults[0].flow_offloading='0'
+uci -q set firewall.@defaults[0].flow_offloading_hw='0'
 uci -q commit firewall
 
 # zram swap 64MB (256MB RAM, OpenClash + OpenList2 OOM safety net)
@@ -57,6 +63,19 @@ uci -q commit openclash
 # take effect after a reboot or wifi restart. 待真机验证.
 # uci-defaults re-run after keep-settings sysupgrade too, so only
 # rename a stock SSID; a name the user set must survive upgrades.
+# mtwifi page crashes (vifs nil) when a dat profile is missing/
+# empty/truncated (seen 2026-12-21 after a password change +
+# reboot). Restore such a profile from the read-only rom copy;
+# a dat with SSID1 present is left untouched (user settings).
+for dat in /etc/wireless/mt7615/mt7615.1.dat \
+           /etc/wireless/mt7615/mt7615.2.dat; do
+    if [ ! -s "$dat" ] || ! grep -q '^SSID1=' "$dat" 2>/dev/null; then
+        if [ -s "/rom$dat" ]; then
+            mkdir -p "$(dirname "$dat")"
+            cp "/rom$dat" "$dat"
+        fi
+    fi
+done
 for dat in /etc/wireless/mt7615/mt7615.1.dat \
            /etc/wireless/mt7615/mt7615.2.dat; do
     [ -f "$dat" ] && sed -i 's/^SSID1=\(OpenWrt[^=]*\|ImmortalWrt[^=]*\)$/SSID1=1004/' "$dat"
@@ -64,7 +83,6 @@ done
 
 # TTYD: no login prompt, straight to root shell (user request;
 # LAN only, do not port-forward 7681)
-uci -q get ttyd.@ttyd[0] >/dev/null 2>&1 || uci add ttyd ttyd >/dev/null
 uci -q set ttyd.@ttyd[0].command='/bin/login -f root'
 uci -q commit ttyd
 
@@ -80,7 +98,7 @@ fi
 # Preserve OpenClash/OpenList data across keep-settings sysupgrade:
 # their packages register no conffiles for these dirs, so sysupgrade
 # would drop nodes/subscriptions and mounts without these entries.
-for p in /etc/openclash/config/ /etc/openclash/custom/ /etc/openclash/rule_provider/ /etc/openclash/proxy_provider/ /etc/openlist2/ /etc/ddnsto/ /etc/passwd /etc/shadow; do
+for p in /etc/openclash/config/ /etc/openclash/custom/ /etc/openclash/rule_provider/ /etc/openclash/proxy_provider/ /etc/openlist2/ /etc/ddnsto/; do
     grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
 done
 
