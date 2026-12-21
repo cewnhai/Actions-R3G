@@ -155,7 +155,10 @@ jobs:
           chmod +x "$GITHUB_WORKSPACE/scripts/diy-lean618-patch.sh" \
                    "$GITHUB_WORKSPACE/scripts/apply-oc1100-lean618.sh"
           "$GITHUB_WORKSPACE/scripts/diy-lean618-patch.sh" .
-          "$GITHUB_WORKSPACE/scripts/apply-oc1100-lean618.sh"
+          # DIAG 2026-12-22: 5G crash diagnosis build, stock 880MHz
+          # (exclude 1100MHz OC as variable). Re-enable after diag:
+          # "$GITHUB_WORKSPACE/scripts/apply-oc1100-lean618.sh"
+          echo "DIAG: OC1100 skipped, stock clock"
 
       - name: Download packages
         working-directory: ./openwrt
