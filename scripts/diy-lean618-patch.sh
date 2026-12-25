@@ -156,4 +156,62 @@ PY
 grep -rq 'R3GDBG 8' "$DRV/mt7612e/src/mt76x2/common/rtmp_init.c" || { echo "ERROR: R3GDBG checkpoints missing"; exit 1; }
 echo "R3GDBG checkpoints injected (mt7612e open path)"
 
+# FIX 2026-12-25: mt7612e shared-IRQ handler.
+# rt2860_interrupt unconditionally returned IRQ_HANDLED even
+# when the interrupt was not ours (IntSource==0): on a shared
+# line that hides spurious interrupts from the kernel and the
+# 5G up path reboots the whole router with no log (suspected
+# IRQ storm / watchdog). RTMPHandleInterrupt already reads and
+# write-1-clears INT_SOURCE_CSR, so make it report whether the
+# interrupt was ours instead of reading the register twice in
+# the handler (a second read in rt_pci_rbus.c would also need
+# RTMP_ADAPTER/CSRBaseAddress, not visible there). Handler
+# returns IRQ_NONE when IntSource==0. Also pci_intx(pci_dev,1)
+# before request_irq so INTx is not left masked by firmware.
+# Anchors verified against lede master mt7612e src 2026-12-25.
+python3 - "$DRV/mt7612e/src/mt76x2" <<'PY'
+import sys
+base = sys.argv[1]
+jobs = [
+ ("os/linux/rt_rbus_pci_drv.c", [
+   ("VOID RTMPHandleInterrupt(VOID *pAdSrc)",
+    "int RTMPHandleInterrupt(VOID *pAdSrc)"),
+   ("\tif (IntSource == 0x0)\n\t\tpAd->fake_int_counter++;",
+    "\tif (IntSource == 0x0)\n\t{\n\t\tpAd->fake_int_counter++;\n\t\treturn 0; /* not our interrupt */\n\t}"),
+   ("\t\tRTMP_SET_FLAG(pAd, (fRTMP_ADAPTER_NIC_NOT_EXIST | fRTMP_ADAPTER_HALT_IN_PROGRESS));\n\t\treturn;",
+    "\t\tRTMP_SET_FLAG(pAd, (fRTMP_ADAPTER_NIC_NOT_EXIST | fRTMP_ADAPTER_HALT_IN_PROGRESS));\n\t\treturn 1;"),
+   ("\treturn;\n}\n\n\n/*\n========================================================================\nRoutine Description:\n    PCI command kernel thread.",
+    "\treturn 1;\n}\n\n\n/*\n========================================================================\nRoutine Description:\n    PCI command kernel thread."),
+ ]),
+ ("include/rt_os_net.h", [
+   ("VOID (*RTMPHandleInterrupt)(VOID *pAd);",
+    "int (*RTMPHandleInterrupt)(VOID *pAd);"),
+   ("VOID RTMPHandleInterrupt(VOID *pAd);",
+    "int RTMPHandleInterrupt(VOID *pAd);"),
+ ]),
+ ("os/linux/rt_pci_rbus.c", [
+   ("\tRTMPHandleInterrupt(pAd);",
+    "\tif (!RTMPHandleInterrupt(pAd))\n\t\treturn IRQ_NONE;"),
+ ]),
+ ("os/linux/rt_main_dev.c", [
+   ("\t\tRTMP_DRIVER_PCI_MSI_ENABLE(pAd, &pci_dev);",
+    "\t\tRTMP_DRIVER_PCI_MSI_ENABLE(pAd, &pci_dev);\n\t\tpci_intx(pci_dev, 1);"),
+ ]),
+]
+for rel, subs in jobs:
+    p = f"{base}/{rel}"
+    s = open(p).read()
+    if "not our interrupt" in s or "pci_intx(pci_dev, 1)" in s or "int RTMPHandleInterrupt" in s or "int (*RTMPHandleInterrupt)" in s or "return IRQ_NONE" in s:
+        print(f"  [skip] {rel} IRQ fix already present"); continue
+    for old, new in subs:
+        assert s.count(old) == 1, f"anchor not unique/found in {rel}: {old[:60]!r} count={s.count(old)}"
+        s = s.replace(old, new)
+    open(p, "w").write(s)
+    print(f"  [ok] {rel} IRQ fix injected")
+PY
+grep -q 'return IRQ_NONE' "$DRV/mt7612e/src/mt76x2/os/linux/rt_pci_rbus.c" &&
+grep -q 'pci_intx(pci_dev, 1)' "$DRV/mt7612e/src/mt76x2/os/linux/rt_main_dev.c" ||
+  { echo "ERROR: mt7612e IRQ fix missing"; exit 1; }
+echo "mt7612e IRQ handler fix injected (IRQ_NONE + pci_intx)"
+
 echo "全部完成。下一步编译若再挂，看日志里第一个 error 的文件/接口，属未覆盖层（见 README 第 3 节末）。"

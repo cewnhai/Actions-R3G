@@ -177,3 +177,262 @@ if ! grep -q '^config MT76X2E_AP_DFS$' "$mt7612e_cfg"; then
 fi
 grep -q '^config MT76X2E_AP_DFS$' "$mt7612e_cfg"
 echo "mt7612e AP_DFS enabled (PKG_KCONFIG + MT76X2E_AP_DFS default y)"
+
+# mtwifi save/reload fixes (2026-12-22, on-device + upstream source):
+# LuCI "save & apply" on the closed driver had two failure modes.
+# A) mtkwifi.lua save_profile opened the dat profile with
+#    io.open(path, "w"), truncating it in place; when the box
+#    crashed/rebooted during apply before any sync, mt7615.1.dat
+#    came back 0 bytes. Write path..".tmp" instead, then
+#    os.rename over the profile and sync: a crash can now lose
+#    the new settings, never the old file. (.tmp is not matched
+#    by search_dev_and_profile's find -name "*.dat".)
+# B) Reload touched every band: the controller runs
+#    /sbin/mtkwifi reload mt7615.1 (2.4G) or mt7615.2 (5G), but
+#    the handlers ignored devname -- wifi_common_up/down in
+#    root/sbin/mtkwifi walk all ra*/rai* interfaces, and the
+#    handler actually reached on this box, mt7615_up/down in
+#    mt_wifi/files/mt7615.lua (installed to /lib/wifi/, dofile'd
+#    by /sbin/mtkwifi; no l1dat_parser in the tree, so wifi_orig
+#    dispatches mt7615_<cmd>), hardcodes ra0/apcli0/rax0/apclix0
+#    AND rai0/apclii0. Editing 2.4G therefore ifconfig-up'd the
+#    5G radio too, which on lean618 reboots the whole box.
+#    Filter both handlers by devname: .1/.2G -> ra/rax/apcli/
+#    apclix family, .2/.5G -> rai/ray/apclii/apcliy, .3 ->
+#    rae/raz/apclie/apcliz (dbdc_prefix/dbdc_apcli_prefix in
+#    mtkwifi.lua); nil/unrecognised devname keeps upstream
+#    all-interfaces behaviour. Anchored patterns so ra never
+#    matches rai and apcli never matches apclii. Scope is
+#    otherwise unchanged: wifi_common_* still never touches
+#    apcli (upstream set), mt7615_* still only the hardcoded
+#    *0 interfaces. mt7615_restart (rmmod/modprobe drops both
+#    bands, e.g. BssidNum change) and both resets (whole
+#    profile dir restored) intentionally stay full-scope.
+# Anchors verified byte-identical in lede master and the pin
+# commit f1a2fa87 for all three files (2026-12-22); any anchor
+# missing or non-unique fails the build loudly. Idempotent:
+# re-running verifies the injected text instead of re-applying.
+mtkwifi_lua=package/lean/mt/luci-app-mtwifi/root/usr/lib/lua/mtkwifi.lua
+mtkwifi_sbin=package/lean/mt/luci-app-mtwifi/root/sbin/mtkwifi
+mt7615_lua=package/lean/mt/drivers/mt_wifi/files/mt7615.lua
+for f in "$mtkwifi_lua" "$mtkwifi_sbin" "$mt7615_lua"; do test -f "$f"; done
+python3 - "$mtkwifi_lua" "$mtkwifi_sbin" "$mt7615_lua" <<'PYEOF'
+import sys
+
+lua_path, sbin_path, mt7615_path = sys.argv[1:4]
+
+HELPER = r'''-- R3G local fix (2026-12-22): does vif belong to the band that
+-- devname selects? devname is the profile name the LuCI
+-- controller passes to /sbin/mtkwifi, e.g. "mt7615.1" = 2.4G
+-- (ra*/apcli*), "mt7615.2" = 5G (rai*/apclii*); dbdc
+-- ".2G"/".5G" suffixes map the same way, and rax/apclix
+-- (ray/apcliy, rae/raz...) are the second sub-band of each
+-- family (dbdc_prefix in mtkwifi.lua). nil or unrecognised
+-- devname keeps the upstream behaviour: every interface
+-- belongs. Anchored patterns, so "ra" never swallows "rai"
+-- and "apcli" never swallows "apclii".
+local function r3g_vif_belongs(devname, vif)
+    if not devname then return true end
+    local idx = tonumber(string.match(devname, "%.(%d+)$"))
+        or (string.match(devname, "2G$") and 1)
+        or (string.match(devname, "5G$") and 2)
+    local fam = {
+        [1] = {"^ra%d+$", "^rax%d+$", "^apcli%d+$", "^apclix%d+$"},
+        [2] = {"^rai%d+$", "^ray%d+$", "^apclii%d+$", "^apcliy%d+$"},
+        [3] = {"^rae%d+$", "^raz%d+$", "^apclie%d+$", "^apcliz%d+$"},
+    }
+    if not idx or not fam[idx] then return true end
+    for _, pat in ipairs(fam[idx]) do
+        if string.match(vif, pat) then return true end
+    end
+    return false
+end
+
+'''
+
+def patch(path, marker, pairs):
+    s = open(path).read()
+    if marker in s:
+        for _old, new in pairs:
+            assert new in s, \
+                "%s: %s present but injected text incomplete: %r" \
+                % (path, marker, new[:80])
+        print("%s: already patched, verified" % path)
+        return
+    for old, new in pairs:
+        n = s.count(old)
+        assert n == 1, "%s: anchor count %d != 1: %r" % (path, n, old[:80])
+        s = s.replace(old, new, 1)
+    open(path, "w").write(s)
+    print("%s: patched" % path)
+
+# A) atomic dat write in save_profile
+patch(lua_path, 'local tmp_path = path..".tmp"', [
+    ('''    local fd = io.open(path, "w")
+    table.sort(cfgs, function(a,b) return a<b end)
+    if not fd then return end''',
+     '''    -- R3G local fix (2026-12-22): write a temp file and rename
+    -- it over the profile, so a crash/reboot mid-save cannot
+    -- leave a truncated (0-byte) dat behind; observed on-device
+    -- 2026-12-22 when save+apply crashed the box before sync.
+    local tmp_path = path..".tmp"
+    local fd = io.open(tmp_path, "w")
+    table.sort(cfgs, function(a,b) return a<b end)
+    if not fd then return end'''),
+    ('''    fd:close()
+
+    if pcall(require, "mtknvram") then''',
+     '''    fd:close()
+    if not os.rename(tmp_path, path) then
+        mtkwifi.debug("save_profile: rename failed", tmp_path, path)
+        os.remove(tmp_path)
+        return
+    end
+    os.execute("sync")
+
+    if pcall(require, "mtknvram") then'''),
+])
+
+# B1) /sbin/mtkwifi wifi_common_up/down/reload/restart filtering.
+# wifi_common_reset keeps calling wifi_common_reload() with no
+# devname (whole profile dir restored -> full scope).
+patch(sbin_path, "r3g_vif_belongs", [
+    ("function wifi_common_up(devname)",
+     HELPER + "function wifi_common_up(devname)"),
+    ('\t\tif string.match(vif, "ra%a-%d+") then',
+     '\t\tif string.match(vif, "ra%a-%d+")'
+     ' and r3g_vif_belongs(devname, vif) then'),
+    ('\t\tif string.match(vif, "ra%d+")\n'
+     '\t\tor string.match(vif, "rai%d+")\n'
+     '\t\tor string.match(vif, "rae%d+")\n'
+     '\t\tor string.match(vif, "rax%d+") then',
+     '\t\tif (string.match(vif, "ra%d+")\n'
+     '\t\tor string.match(vif, "rai%d+")\n'
+     '\t\tor string.match(vif, "rae%d+")\n'
+     '\t\tor string.match(vif, "rax%d+"))'
+     ' and r3g_vif_belongs(devname, vif) then'),
+    ('function wifi_common_reload(devname)\n'
+     '\tnixio.syslog("debug", "wifi_common_reload "..tostring(devname))\n'
+     '\twifi_common_up()\n'
+     '\twifi_common_down()\n'
+     'end',
+     'function wifi_common_reload(devname)\n'
+     '\tnixio.syslog("debug", "wifi_common_reload "..tostring(devname))\n'
+     '\twifi_common_up(devname)\n'
+     '\twifi_common_down(devname)\n'
+     'end'),
+    ('function wifi_common_restart(devname)\n'
+     '\tnixio.syslog("debug", "wifi_common_restart "..tostring(devname))\n'
+     '\twifi_common_reload()\n'
+     'end',
+     'function wifi_common_restart(devname)\n'
+     '\tnixio.syslog("debug", "wifi_common_restart "..tostring(devname))\n'
+     '\t-- R3G local fix (2026-12-22): restart here is only a\n'
+     '\t-- reload alias (no rmmod), so keep it band-scoped.\n'
+     '\twifi_common_reload(devname)\n'
+     'end'),
+])
+
+# B2) mt7615_up/down filtering: the handler /sbin/mtkwifi
+# actually dispatches to on this box (see header comment).
+# mt7615_reload already forwards devname. Restart/reset stay
+# full-scope on purpose.
+patch(mt7615_path, "r3g_vif_belongs", [
+    ("function add_vif_into_lan(vif)",
+     HELPER + "function add_vif_into_lan(vif)"),
+    ('''function mt7615_up(devname)
+    local nixio = require("nixio")
+    local mtkwifi = require("mtkwifi")
+
+    nixio.syslog("debug", "mt7615_up called!")
+
+    os.execute("ifconfig ra0 up")
+    os.execute("ifconfig apcli0 up" )
+    os.execute("ifconfig rax0 up")
+    os.execute("ifconfig apclix0 up" )
+    os.execute("ifconfig rai0 up")
+    os.execute("ifconfig apclii0 up " )
+    os.execute("brctl addif br-lan ra0 " )
+    os.execute("brctl addif br-lan rax0 "  )
+    os.execute("brctl addif br-lan rai0 " )
+    os.execute(" rm -rf /tmp/mtk/wifi/mt7615*.need_reload")
+end''',
+     '''function mt7615_up(devname)
+    local nixio = require("nixio")
+    local mtkwifi = require("mtkwifi")
+
+    nixio.syslog("debug", "mt7615_up called!")
+
+    -- R3G local fix (2026-12-22): same interface list as
+    -- upstream, but only the band devname selects (nil = all).
+    for _, vif in ipairs({"ra0", "apcli0", "rax0", "apclix0",
+                          "rai0", "apclii0"}) do
+        if r3g_vif_belongs(devname, vif) then
+            os.execute("ifconfig "..vif.." up")
+        end
+    end
+    for _, vif in ipairs({"ra0", "rax0", "rai0"}) do
+        if r3g_vif_belongs(devname, vif) then
+            os.execute("brctl addif br-lan "..vif.." ")
+        end
+    end
+    os.execute(" rm -rf /tmp/mtk/wifi/mt7615*.need_reload")
+end'''),
+    ('''function mt7615_down(devname)
+    local nixio = require("nixio")
+    local mtkwifi = require("mtkwifi")
+    nixio.syslog("debug", "mt7615_down called!")
+
+    local devs, l1parser = mtkwifi.__get_l1dat()
+    os.execute("ifconfig ra0 down")
+    os.execute("ifconfig apcli0 down")
+    os.execute("ifconfig rax0 down")
+    os.execute("ifconfig apclix0 down")
+    os.execute("ifconfig rai0 down")
+    os.execute("ifconfig apclii0 down")
+    os.execute(" rm -rf /tmp/mtk/wifi/mt7615*.need_reload")
+end''',
+     '''function mt7615_down(devname)
+    local nixio = require("nixio")
+    local mtkwifi = require("mtkwifi")
+    nixio.syslog("debug", "mt7615_down called!")
+
+    local devs, l1parser = mtkwifi.__get_l1dat()
+    -- R3G local fix (2026-12-22): same interface list as
+    -- upstream, but only the band devname selects (nil = all).
+    for _, vif in ipairs({"ra0", "apcli0", "rax0", "apclix0",
+                          "rai0", "apclii0"}) do
+        if r3g_vif_belongs(devname, vif) then
+            os.execute("ifconfig "..vif.." down")
+        end
+    end
+    os.execute(" rm -rf /tmp/mtk/wifi/mt7615*.need_reload")
+end'''),
+    ('''function mt7615_restart(devname)
+    local nixio = require("nixio")
+    mt7615_down(devname)
+    os.execute("rmmod mt_wifi")
+    os.execute("modprobe mt_wifi")
+    mt7615_up(devname)
+end''',
+     '''function mt7615_restart(devname)
+    local nixio = require("nixio")
+    -- R3G local fix (2026-12-22): rmmod drops BOTH bands, so
+    -- down/up here must stay full-scope (nil), or the other
+    -- band would be left down after a module reload.
+    mt7615_down(nil)
+    os.execute("rmmod mt_wifi")
+    os.execute("modprobe mt_wifi")
+    mt7615_up(nil)
+end'''),
+    ("        mt7615_reload(devname)",
+     "        -- R3G local fix (2026-12-22): reset restored the\n"
+     "        -- whole profile dir, reload every band (nil).\n"
+     "        mt7615_reload(nil)"),
+])
+PYEOF
+grep -q 'local tmp_path = path..".tmp"' "$mtkwifi_lua"
+grep -q 'os.rename(tmp_path, path)' "$mtkwifi_lua"
+grep -q 'r3g_vif_belongs' "$mtkwifi_sbin"
+grep -q 'r3g_vif_belongs' "$mt7615_lua"
+echo "mtwifi atomic dat write + band-scoped reload injected"
