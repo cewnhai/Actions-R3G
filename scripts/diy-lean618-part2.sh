@@ -403,9 +403,10 @@ echo "mtwifi atomic dat write + band-scoped reload injected"
 # decompress buffers live low, so 240MB is untouched by both).
 # no-map keeps the kernel allocator out; contents survive a
 # warm/watchdog reboot (not a power cut). Kernel side is in
-# configs/r3g-lean618.config: CONFIG_KERNEL_PSTORE{,_RAM,
-# _CONSOLE,_PMSG}=y (built-in, must register before the crash;
-# kmod-pstore alone is only the fs module). After a crash:
+# configs/r3g-lean618.config: CONFIG_PACKAGE_kmod-ramoops=y
+# (run #13 used CONFIG_KERNEL_PSTORE* which defconfig drops as
+# undefined symbols -- driver never built; kmod-pstore alone
+# is only the fs module, no backend). After a crash:
 # mount -t pstore pstore /sys/fs/pstore; cat
 # /sys/fs/pstore/console-ramoops* dmesg-ramoops*.
 # Cost: 1MB RAM permanently reserved. Remove this block and
