@@ -214,4 +214,49 @@ grep -q 'pci_intx(pci_dev, 1)' "$DRV/mt7612e/src/mt76x2/os/linux/rt_main_dev.c" 
   { echo "ERROR: mt7612e IRQ fix missing"; exit 1; }
 echo "mt7612e IRQ handler fix injected (IRQ_NONE + pci_intx)"
 
+# FIX 2026-12-26: mt7612e 5G up fortify panic (pstore-captured).
+# rt28xx_open->rt28xx_init->RTMPReadParametersHook->
+# RTMPSetProfileParameters->RTMPSetCountryCode: CountryCode is
+# UCHAR[3], filled with 2 chars + ' ' at [2], no NUL room, then
+# strlen(CountryCode) reads a 4th byte -> __fortify_strlen panic
+# on 6.18 (fortify on), whole-router reboot on ifconfig rai0 up.
+# 5.10 pin survived: no fortify check. mt7603e same code but
+# CountryCode[4] there, [3] stays NUL from zeroed adapter.
+# dat value is fine (CountryCode=TW, 2 chars by design).
+# Fix: widen both fields to [4] (matches mt7603e), explicit NUL
+# at [3], and drop the strlen for a first-byte check. This also
+# makes every %s print of CountryCode (cmm_info/ap_cfg) safe.
+# Anchors verified against lede master mt7612e src 2026-12-26.
+python3 - "$DRV/mt7612e/src/mt76x2" <<'PY'
+import sys
+base = sys.argv[1]
+jobs = [
+ ("include/rtmp.h", [
+   ("\tUCHAR CountryCode[3];", "\tUCHAR CountryCode[4]; /* was [3]: no NUL room, strlen fortify panic */"),
+   ("\tUCHAR StaOriCountryCode[3];", "\tUCHAR StaOriCountryCode[4];"),
+ ]),
+ ("common/cmm_profile.c", [
+   ("\tpAd->CommonCfg.CountryCode[2] = ' ';\n#ifdef CONFIG_STA_SUPPORT",
+    "\tpAd->CommonCfg.CountryCode[2] = ' ';\n\tpAd->CommonCfg.CountryCode[3] = '\\0';\n#ifdef CONFIG_STA_SUPPORT"),
+   ("\tif (strlen((PSTRING) pAd->CommonCfg.CountryCode) != 0)",
+    "\tif (pAd->CommonCfg.CountryCode[0] != '\\0')"),
+ ]),
+]
+for rel, subs in jobs:
+    p = f"{base}/{rel}"
+    s = open(p).read()
+    if "CountryCode[4]" in s or "CountryCode[3] = " in s:
+        print(f"  [skip] {rel} CountryCode fix already present"); continue
+    for old, new in subs:
+        assert s.count(old) == 1, f"anchor not unique/found in {rel}: {old[:60]!r} count={s.count(old)}"
+        s = s.replace(old, new)
+    open(p, "w").write(s)
+    print(f"  [ok] {rel} CountryCode fix injected")
+PY
+grep -q 'UCHAR CountryCode\[4\]' "$DRV/mt7612e/src/mt76x2/include/rtmp.h" &&
+grep -q "CountryCode\[3\] = " "$DRV/mt7612e/src/mt76x2/common/cmm_profile.c" &&
+! grep -q 'strlen((PSTRING) pAd->CommonCfg.CountryCode)' "$DRV/mt7612e/src/mt76x2/common/cmm_profile.c" ||
+  { echo "ERROR: mt7612e CountryCode fortify fix missing"; exit 1; }
+echo "mt7612e CountryCode fortify fix injected ([4] + NUL + no strlen)"
+
 echo "全部完成。下一步编译若再挂，看日志里第一个 error 的文件/接口，属未覆盖层（见 README 第 3 节末）。"
