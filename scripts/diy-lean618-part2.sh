@@ -391,3 +391,62 @@ grep -q 'os.rename(tmp_path, path)' "$mtkwifi_lua"
 grep -q 'r3g_vif_belongs' "$mtkwifi_sbin"
 grep -q 'r3g_vif_belongs' "$mt7615_lua"
 echo "mtwifi atomic dat write + band-scoped reload injected"
+
+# ramoops/pstore crash capture (2026-12-25, diag): opening 5G
+# reboots the box instantly; R3GDBG printks never reach logread
+# (syslogd cannot forward before watchdog/panic reset) and
+# /sys/fs/pstore is empty because the DTS reserves no RAM.
+# Reserve 1MB at 0x0f000000 (240MB of 256MB RAM, deliberately
+# NOT the top megabyte: Breed/U-Boot relocate themselves and
+# their stack to the top of RAM on every boot and would
+# overwrite a tail region before Linux reads it; kernel load/
+# decompress buffers live low, so 240MB is untouched by both).
+# no-map keeps the kernel allocator out; contents survive a
+# warm/watchdog reboot (not a power cut). Kernel side is in
+# configs/r3g-lean618.config: CONFIG_KERNEL_PSTORE{,_RAM,
+# _CONSOLE,_PMSG}=y (built-in, must register before the crash;
+# kmod-pstore alone is only the fs module). After a crash:
+# mount -t pstore pstore /sys/fs/pstore; cat
+# /sys/fs/pstore/console-ramoops* dmesg-ramoops*.
+# Cost: 1MB RAM permanently reserved. Remove this block and
+# the CONFIG_KERNEL_PSTORE* lines once 5G is fixed.
+r3g_dts=target/linux/ramips/dts/mt7621_xiaomi_mi-router-3g.dts
+test -f "$r3g_dts"
+grep -q 'compatible = "xiaomi,mi-router-3g"' "$r3g_dts" || {
+  echo "ERROR: $r3g_dts is not the R3G v1 DTS, ramoops not injected" >&2
+  exit 1; }
+if ! grep -q 'ramoops@f000000' "$r3g_dts"; then
+  grep -q '^&pcie {' "$r3g_dts" || {
+    echo "ERROR: no &pcie anchor in $r3g_dts, ramoops not injected" >&2
+    exit 1; }
+  python3 - "$r3g_dts" <<'PYEOF'
+import sys
+path = sys.argv[1]
+s = open(path).read()
+anchor = "&pcie {\n"
+assert s.count(anchor) == 1, "anchor count %d != 1" % s.count(anchor)
+node = """/ {
+\treserved-memory {
+\t\t#address-cells = <1>;
+\t\t#size-cells = <1>;
+\t\tranges;
+
+\t\tramoops@f000000 {
+\t\t\tcompatible = "ramoops";
+\t\t\treg = <0x0f000000 0x100000>;
+\t\t\tno-map;
+\t\t\trecord-size = <0x20000>;
+\t\t\tconsole-size = <0x40000>;
+\t\t\tpmsg-size = <0x40000>;
+\t\t};
+\t};
+};
+
+"""
+open(path, "w").write(s.replace(anchor, node + anchor, 1))
+print("%s: ramoops reserved-memory injected" % path)
+PYEOF
+fi
+grep -q 'ramoops@f000000' "$r3g_dts"
+grep -q 'reg = <0x0f000000 0x100000>' "$r3g_dts"
+echo "ramoops 1MB @0x0f000000 reserved in R3G DTS"
