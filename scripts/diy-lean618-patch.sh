@@ -112,50 +112,6 @@ PY
   echo "  [ok] $pkg 补丁完成"
 done
 
-# DIAG 2026-12-22: mt7612e open-path printk checkpoints.
-# ifconfig rai0 up reboots whole router, no panic log; last
-# R3GDBG line on serial/dmesg = crash step. Anchors verified
-# against lede master mt7612e src 2026-12-22; missing anchor
-# fails build loudly. Remove after diagnosis.
-python3 - "$DRV/mt7612e/src/mt76x2" <<'PY'
-import sys
-base = sys.argv[1]
-jobs = [
- ("os/linux/rt_main_dev.c", [
-   ("int rt28xx_open(VOID *dev)\n{",
-    'int rt28xx_open(VOID *dev)\n{\n\tprintk(KERN_ERR "R3GDBG 1 open entry\\n");'),
-   ("\tRtmpOSIRQRequest(net_dev);",
-    '\tprintk(KERN_ERR "R3GDBG 2 before IRQ request\\n");\n\tRtmpOSIRQRequest(net_dev);\n\tprintk(KERN_ERR "R3GDBG 3 after IRQ request\\n");'),
-   ("\tif (rt28xx_init(pAd, mac, hostname) == FALSE)",
-    '\tprintk(KERN_ERR "R3GDBG 4 before rt28xx_init\\n");\n\tif (rt28xx_init(pAd, mac, hostname) == FALSE)'),
- ]),
- ("common/rtmp_init.c", [
-   ('DBGPRINT(RT_DEBUG_TRACE, ("--> NICReadEEPROMParameters\\n"));',
-    'printk(KERN_ERR "R3GDBG 5 EEPROM read start\\n");\n\tDBGPRINT(RT_DEBUG_TRACE, ("--> NICReadEEPROMParameters\\n"));'),
-   ('DBGPRINT(RT_DEBUG_TRACE, ("<-- NICReadEEPROMParameters\\n"));',
-    'printk(KERN_ERR "R3GDBG 6 EEPROM read done\\n");\n\tDBGPRINT(RT_DEBUG_TRACE, ("<-- NICReadEEPROMParameters\\n"));'),
-   ("\t\t\t\tAPStartUp(pAd);",
-    '\t\t\t\tprintk(KERN_ERR "R3GDBG 7 before APStartUp\\n");\n\t\t\t\tAPStartUp(pAd);\n\t\t\t\tprintk(KERN_ERR "R3GDBG 8 after APStartUp\\n");'),
- ]),
- ("ap/ap.c", [
-   ('DBGPRINT(RT_DEBUG_TRACE, ("===> APStartUp\\n"));',
-    'printk(KERN_ERR "R3GDBG 7b APStartUp entry\\n");\n\tDBGPRINT(RT_DEBUG_TRACE, ("===> APStartUp\\n"));'),
- ]),
-]
-for rel, subs in jobs:
-    p = f"{base}/{rel}"
-    s = open(p).read()
-    if "R3GDBG" in s:
-        print(f"  [skip] {rel} checkpoints already present"); continue
-    for old, new in subs:
-        assert s.count(old) == 1, f"anchor not unique/found in {rel}: {old[:60]!r} count={s.count(old)}"
-        s = s.replace(old, new)
-    open(p, "w").write(s)
-    print(f"  [ok] {rel} checkpoints injected")
-PY
-grep -rq 'R3GDBG 8' "$DRV/mt7612e/src/mt76x2/common/rtmp_init.c" || { echo "ERROR: R3GDBG checkpoints missing"; exit 1; }
-echo "R3GDBG checkpoints injected (mt7612e open path)"
-
 # FIX 2026-12-25: mt7612e shared-IRQ handler.
 # rt2860_interrupt unconditionally returned IRQ_HANDLED even
 # when the interrupt was not ours (IntSource==0): on a shared
