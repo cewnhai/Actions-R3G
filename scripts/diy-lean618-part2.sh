@@ -39,7 +39,14 @@ for dat in package/lean/mt/drivers/mt_wifi/files/mt7603.dat \
   test -f "$dat"
   sed -i 's/^SSID1=.*/SSID1=1004/' "$dat"
   grep -q '^SSID1=1004$' "$dat"
-  grep -E '^(SSID1|AuthMode|EncrypType|RadioOn)=' "$dat"
+  # Clear AutoChannelSkipList (upstream mt7612.dat ships
+  # 52;56;60;64, which skips the whole 5G DFS band in scan /
+  # auto-channel; on-device 2026-12-26 ApCli scan missed ch56).
+  # Anchor: the key must exist and end up empty, else fail loudly.
+  grep -q '^AutoChannelSkipList=' "$dat"
+  sed -i 's/^AutoChannelSkipList=.*/AutoChannelSkipList=/' "$dat"
+  grep -q '^AutoChannelSkipList=$' "$dat"
+  grep -E '^(SSID1|AuthMode|EncrypType|RadioOn|AutoChannelSkipList)=' "$dat"
 done
 
 # OpenList2 needs golang >= 1.25. lede master feeds.conf.default
