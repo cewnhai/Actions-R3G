@@ -1,0 +1,195 @@
+#!/usr/bin/lua
+-- R3G mtwifi-cfg minimal port (2026-12-27).
+-- Translates netifd wireless JSON (UCI /etc/config/wireless) into
+-- the closed-driver dat profiles and ups/downs the interfaces.
+-- Hardcoded dual-chip table, no l1profile/DBDC:
+--   radio0 -> mt7615.1.dat, AP ra0,   ApCli apcli0,  2.4G HT
+--   radio1 -> mt7615.2.dat, AP rai0,  ApCli apclii0, 5G VHT
+-- ApCli is driven purely by dat ApCliEnable + interface up
+-- (iwpriv set ApCliEnable is rejected by this driver, 2026-12-18).
+-- UCI is the source of truth: dat keys we manage are rewritten on
+-- every setup; unmanaged dat keys are preserved.
+
+local cjson = require "cjson"
+
+local DEVS = {
+	radio0 = { dat = "/etc/wireless/mt7615/mt7615.1.dat",
+	           ap = "ra0", apcli = "apcli0", band = "2g" },
+	radio1 = { dat = "/etc/wireless/mt7615/mt7615.2.dat",
+	           ap = "rai0", apcli = "apclii0", band = "5g" },
+}
+
+-- UCI encryption -> dat AuthMode/EncrypType. Anything the old
+-- driver cannot do (WPA3/SAE/OWE) falls back to WPA2PSK/AES
+-- rather than writing a dat the driver would reject.
+local ENC = {
+	none        = { "OPEN",         "NONE" },
+	wep         = { "WEPAUTO",      "WEP" },
+	psk         = { "WPAPSK",       "TKIPAES" },
+	["psk+tkip"] = { "WPAPSK",      "TKIP" },
+	["psk+aes"] = { "WPAPSK",       "AES" },
+	psk2        = { "WPA2PSK",      "AES" },
+	["psk2+tkip"] = { "WPA2PSK",    "TKIPAES" },
+	["psk2+aes"] = { "WPA2PSK",     "AES" },
+	["psk-mixed"] = { "WPAPSKWPA2PSK", "TKIPAES" },
+	["psk-mixed+aes"] = { "WPAPSKWPA2PSK", "AES" },
+	["psk-mixed+tkip"] = { "WPAPSKWPA2PSK", "TKIP" },
+}
+local function enc2dat(enc)
+	return ENC[enc] or ENC["psk2"]
+end
+
+-- htmode -> dat WirelessMode + HT_BW/VHT_BW.
+-- 2.4G MT7603: 9=11BGN mixed. 5G MT7612: 14=11VHT_N_AC mixed
+-- (device-verified default), 15 also seen upstream; keep 14.
+local function htmode_dat(band, htmode)
+	htmode = htmode or ""
+	if band == "2g" then
+		if htmode:match("^HT20") or htmode == "NOHT" then
+			return 9, 0, 0
+		end
+		return 9, 1, 0 -- HT40
+	else
+		if htmode:match("VHT80") or htmode:match("HT80") then
+			return 14, 1, 1
+		elseif htmode:match("40") then
+			return 14, 1, 0
+		end
+		return 14, 0, 0 -- VHT20/HT20
+	end
+end
+
+local function load_dat(path)
+	local kv, order = {}, {}
+	local f = io.open(path, "r")
+	if not f then return kv, order end
+	for line in f:lines() do
+		local k, v = line:match("^([%w_]+)=(.*)$")
+		if k then
+			if kv[k] == nil then order[#order + 1] = k end
+			kv[k] = v
+		end
+	end
+	f:close()
+	return kv, order
+end
+
+-- Atomic save (tmp + rename + sync): a crash mid-write must not
+-- leave a 0-byte dat (2026-12-21/22 on-device lesson).
+local function save_dat(path, kv, order)
+	local tmp = path .. ".tmp"
+	local f = assert(io.open(tmp, "w"))
+	f:write("Default\n")
+	for _, k in ipairs(order) do
+		f:write(k .. "=" .. tostring(kv[k]) .. "\n")
+	end
+	f:close()
+	os.rename(tmp, path)
+	os.execute("sync")
+end
+
+local function set(kv, order, k, v)
+	if kv[k] == nil then order[#order + 1] = k end
+	kv[k] = v
+end
+
+local function ifup(ifname)
+	os.execute("ifconfig " .. ifname .. " up 2>/dev/null")
+end
+local function ifdown(ifname)
+	os.execute("ifconfig " .. ifname .. " down 2>/dev/null")
+end
+
+local function setup()
+	local input = io.read("*a")
+	local cfg = cjson.decode(input)
+	local dev = DEVS[cfg.device]
+	if not dev then return end
+	local dc = cfg.config or {}
+	local kv, order = load_dat(dev.dat)
+	if not kv.SSID1 then
+		-- dat missing/empty: restore rom template first
+		os.execute("mkdir -p /etc/wireless/mt7615; cp /rom" ..
+			dev.dat .. " " .. dev.dat .. " 2>/dev/null")
+		kv, order = load_dat(dev.dat)
+	end
+
+	local disabled = (dc.disabled == true or dc.disabled == 1 or dc.disabled == "1")
+	set(kv, order, "RadioOn", disabled and "0" or "1")
+	set(kv, order, "BssidNum", "1")
+	if dc.channel and dc.channel ~= "auto" then
+		set(kv, order, "Channel", tostring(dc.channel))
+		set(kv, order, "AutoChannelSelect", "0")
+	else
+		set(kv, order, "AutoChannelSelect", "2")
+	end
+	local wm, htbw, vhtbw = htmode_dat(dev.band, dc.htmode)
+	set(kv, order, "WirelessMode", tostring(wm))
+	set(kv, order, "HT_BW", tostring(htbw))
+	if dev.band == "5g" then set(kv, order, "VHT_BW", tostring(vhtbw)) end
+	if dc.txpower then
+		-- dat TXPower is a percentage-ish 0-100 scale on mt76xx
+		local p = tonumber(dc.txpower) or 100
+		if p > 100 then p = 100 end
+		set(kv, order, "TXPower", tostring(p))
+	end
+	if dc.country then set(kv, order, "CountryCode", dc.country) end
+
+	-- defaults: ApCli off unless a sta iface says otherwise
+	set(kv, order, "ApCliEnable", "0")
+
+	local ap_up, apcli_up = false, false
+	for _, vif in pairs(cfg.interfaces or {}) do
+		local vc = vif.config or {}
+		local vdis = (vc.disabled == true or vc.disabled == 1 or vc.disabled == "1")
+		if vif.mode == "ap" and not vdis and not disabled then
+			local enc = enc2dat(vc.encryption or "none")
+			set(kv, order, "SSID1", vc.ssid or "1004")
+			set(kv, order, "AuthMode", enc[1])
+			set(kv, order, "EncrypType", enc[2])
+			if enc[1] ~= "OPEN" then
+				set(kv, order, "WPAPSK1", vc.key or "")
+				set(kv, order, "WPAPSK", vc.key or "")
+			end
+			set(kv, order, "HideSSID",
+				(vc.hidden == true or vc.hidden == 1) and "1" or "0")
+			set(kv, order, "NoForwarding",
+				(vc.isolate == true or vc.isolate == 1) and "1" or "0")
+			ap_up = true
+		elseif vif.mode == "sta" and not vdis and not disabled then
+			local enc = enc2dat(vc.encryption or "psk2")
+			set(kv, order, "ApCliEnable", "1")
+			set(kv, order, "ApCliSsid", vc.ssid or "")
+			set(kv, order, "ApCliBssid", vc.bssid or "")
+			set(kv, order, "ApCliAuthMode", enc[1])
+			set(kv, order, "ApCliEncrypType", enc[2])
+			set(kv, order, "ApCliWPAPSK", vc.key or "")
+			-- relay must follow the root AP channel
+			if vc.channel and vc.channel ~= "auto" then
+				set(kv, order, "Channel", tostring(vc.channel))
+			end
+			apcli_up = true
+		end
+	end
+
+	save_dat(dev.dat, kv, order)
+
+	-- Cycle interfaces so the driver re-reads the dat.
+	ifdown(dev.apcli)
+	ifdown(dev.ap)
+	if ap_up then ifup(dev.ap) end
+	if apcli_up then ifup(dev.apcli) end
+end
+
+local function down(devname)
+	local dev = DEVS[devname]
+	if not dev then return end
+	ifdown(dev.apcli)
+	ifdown(dev.ap)
+end
+
+if arg[1] == "setup" then
+	setup()
+elseif arg[1] == "down" then
+	down(arg[2])
+end
