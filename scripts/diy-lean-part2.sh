@@ -473,3 +473,23 @@ else:
 PYEOF
 grep -q 'driver hex-encodes' "$mtkwifi_lua"
 echo "mtwifi scan SSID hex decode injected"
+# ApCli mixed WPA authmode name (2026-12-27, on-device): driver
+# scan reports WPA1PSKWPA2PSK, page whitelist expects
+# WPAPSKWPA2PSK, so mixed APs showed Security Not Supported.
+# Normalize in scan_ap; driver itself supports mixed mode.
+python3 - "$mtkwifi_lua" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = '            tmp.authmode = mtkwifi.__trim(string.split(tmp.security, "/")[1])'
+new = old + '''
+            if tmp.authmode == "WPA1PSKWPA2PSK" then tmp.authmode = "WPAPSKWPA2PSK" end'''
+if 'WPA1PSKWPA2PSK" then' in s:
+    pass
+elif s.count(old) == 1:
+    open(p, 'w').write(s.replace(old, new))
+else:
+    sys.exit('ERROR: scan_ap authmode anchor not unique')
+PYEOF
+grep -q 'WPA1PSKWPA2PSK' "$mtkwifi_lua"
+echo "mtwifi scan mixed-WPA authmode normalized"
