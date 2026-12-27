@@ -1,0 +1,12 @@
+#!/bin/sh
+# R3G closed driver has no hostapd (wpad deselected), but LuCI
+# wireless.js gates 802.11ac mode/width options on
+# hasSystemFeature('hostapd','11ac'), which rpcd luci
+# getFeatures derives from `hostapd -v11ac` exit code.
+# This shim only answers feature probes; it is NOT a daemon
+# and must never be started as one (netifd type is mtwifi).
+case "$1" in
+	-v11ac) exit 0 ;;
+	-v*) exit 1 ;;
+	*) echo "hostapd shim: feature probe only" >&2; exit 1 ;;
+esac
