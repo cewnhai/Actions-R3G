@@ -1,0 +1,230 @@
+#!/usr/bin/lua
+-- R3G UI phase 2 (2026-12-27): rpcd "iwinfo" object for MT7603E/
+-- MT7612E closed drivers. Stock rpcd-mod-iwinfo/libiwinfo wext
+-- backend cannot scan (driver has no SIOCSIWSCAN; survey is via
+-- iwpriv get_site_survey) and has no assoclist, so LuCI showed
+-- Generic unknown / disabled / no stations. This executable rpcd
+-- plugin replaces it (uci-defaults moves the stock .so aside):
+-- info from iwconfig+dat, scan from iwpriv site survey (0x-hex
+-- SSID decoded, WPA1PSKWPA2PSK normalized to mixed WPA),
+-- assoclist from iwpriv get_mac_table.
+local cjson = require "cjson"
+
+local DEV = {
+	ra0 = { band = "2g", dat = "/etc/wireless/mt7615/mt7615.1.dat",
+		hw = "MediaTek MT7603E", hwmodes = { "b", "g", "n" } },
+	rai0 = { band = "5g", dat = "/etc/wireless/mt7615/mt7615.2.dat",
+		hw = "MediaTek MT7612E", hwmodes = { "a", "n", "ac" } },
+	apcli0 = { band = "2g", dat = "/etc/wireless/mt7615/mt7615.1.dat",
+		hw = "MediaTek MT7603E", hwmodes = { "b", "g", "n" }, sta = true },
+	apclii0 = { band = "5g", dat = "/etc/wireless/mt7615/mt7615.2.dat",
+		hw = "MediaTek MT7612E", hwmodes = { "a", "n", "ac" }, sta = true },
+}
+
+local function run(cmd)
+	local f = io.popen(cmd .. " 2>/dev/null")
+	if not f then return "" end
+	local s = f:read("*a") or ""
+	f:close()
+	return s
+end
+
+local function readfile(p)
+	local f = io.open(p, "r")
+	if not f then return "" end
+	local s = f:read("*a") or ""
+	f:close()
+	return s
+end
+
+local function dat_get(dat, key)
+	return readfile(dat):match("\n" .. key .. "=([^\n]*)")
+		or readfile(dat):match("^" .. key .. "=([^\n]*)")
+end
+
+local function chan_freq(band, ch)
+	ch = tonumber(ch)
+	if not ch then return nil end
+	if band == "2g" then
+		if ch == 14 then return 2484 end
+		return 2407 + ch * 5
+	end
+	return 5000 + ch * 5
+end
+
+local function freq_chan(freq)
+	freq = tonumber(freq)
+	if not freq then return nil end
+	if freq < 3000 then return math.floor((freq - 2407) / 5 + 0.5) end
+	return math.floor((freq - 5000) / 5 + 0.5)
+end
+
+local function decode_ssid(s)
+	if not s then return s end
+	local hex = s:match("^0x([0-9A-Fa-f]+)$")
+	if hex and #hex % 2 == 0 then
+		return (hex:gsub("..", function(b)
+			return string.char(tonumber(b, 16))
+		end))
+	end
+	return s
+end
+
+-- authmode like WPA2PSK/AES, WPA1PSKWPA2PSK/TKIPAES, OPEN/NONE
+local function encryption(auth)
+	auth = auth or ""
+	local mode, cipher = auth:match("^([^/]+)/?(.*)$")
+	mode = (mode or ""):upper()
+	local enc = { enabled = mode ~= "OPEN" and mode ~= "" }
+	if enc.enabled then
+		local wpa = {}
+		if mode:find("WPA1") or mode == "WPAPSK" or mode == "WPA" then wpa[#wpa + 1] = 1 end
+		if mode:find("WPA2") then wpa[#wpa + 1] = 2 end
+		if mode:find("WPA3") then wpa[#wpa + 1] = 3 end
+		if #wpa == 0 then wpa = { 2 } end
+		enc.wpa = wpa
+		enc.authentication = { mode:find("PSK") and "psk" or "802.1x" }
+		local ciphers = {}
+		cipher = (cipher or ""):upper()
+		if cipher:find("TKIP") then ciphers[#ciphers + 1] = "tkip" end
+		if cipher:find("AES") or cipher:find("CCMP") then ciphers[#ciphers + 1] = "ccmp" end
+		if #ciphers == 0 then ciphers = { "ccmp" } end
+		enc.ciphers = ciphers
+	end
+	return enc
+end
+
+local function info(dev)
+	local meta = DEV[dev]
+	if not meta then return {} end
+	local iw = run("iwconfig " .. dev)
+	local ssid = iw:match('ESSID:"([^"]*)"')
+	local freq = iw:match("Frequency:([%d%.]+) GHz")
+	freq = freq and math.floor(tonumber(freq) * 1000 + 0.5) or nil
+	local channel = freq_chan(freq) or tonumber(dat_get(meta.dat, "Channel"))
+	if not freq then freq = chan_freq(meta.band, channel) end
+	local rate = iw:match("Bit Rate=([%d%.]+) Mb/s")
+	local txp = iw:match("Tx%-Power=(%d+) dBm")
+	local bssid = iw:match("Access Point: ([0-9A-Fa-f:]+)")
+		or readfile("/sys/class/net/" .. dev .. "/address"):match("([0-9a-f:]+)")
+	local auth = meta.sta and dat_get(meta.dat, "ApCliAuthMode")
+		or dat_get(meta.dat, "AuthMode")
+	local encr = meta.sta and dat_get(meta.dat, "ApCliEncrypType")
+		or dat_get(meta.dat, "EncrypType")
+	if not ssid or ssid == "" then
+		ssid = meta.sta and dat_get(meta.dat, "ApCliSsid")
+			or dat_get(meta.dat, "SSID1")
+	end
+	return {
+		type = "mtwifi",
+		ssid = decode_ssid(ssid or ""),
+		bssid = bssid and bssid:upper() or nil,
+		mode = meta.sta and "Client" or "Master",
+		channel = channel,
+		frequency = freq,
+		txpower = tonumber(txp) or 20,
+		bitrate = rate and math.floor(tonumber(rate) * 1000) or nil,
+		signal = 0, noise = -95, quality = 70, quality_max = 70,
+		encryption = encryption((auth or "OPEN") .. "/" .. (encr or "NONE")),
+		hwmodes = meta.hwmodes,
+		htmodes = meta.band == "2g" and { "HT20", "HT40" }
+			or { "HT20", "HT40", "VHT20", "VHT40", "VHT80" },
+		hardware_name = meta.hw,
+		country = "CN",
+	}
+end
+
+local function scan(dev)
+	local meta = DEV[dev]
+	if not meta then return { results = {} } end
+	run("iwpriv " .. dev .. " set SiteSurvey=1")
+	run("sleep 2")
+	local out = run("iwpriv " .. dev .. " get_site_survey")
+	local results = {}
+	for line in out:gmatch("[^\n]+") do
+		-- Ch SSID BSSID Security Signal(%) W-Mode ExtCH NT
+		local ch, ssid, bssid, sec, sig = line:match(
+			"^%s*(%d+)%s+(.-)%s+([0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f:]+)%s+(%S+)%s+(%d+)")
+		if ch and bssid and #bssid == 17 then
+			sig = tonumber(sig)
+			results[#results + 1] = {
+				ssid = decode_ssid(ssid),
+				bssid = bssid:upper(),
+				mode = "Master",
+				channel = tonumber(ch),
+				frequency = chan_freq(meta.band, ch),
+				signal = sig and math.floor(sig * 0.7 - 100) or -100,
+				quality = sig, quality_max = 100,
+				encryption = encryption(sec),
+			}
+		end
+	end
+	return { results = results }
+end
+
+local function assoclist(dev)
+	local results = {}
+	local out = run("iwpriv " .. dev .. " get_mac_table")
+	for line in out:gmatch("[^\n]+") do
+		local mac = line:match("([0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f:]+)")
+		if mac and #mac == 17 then
+			-- trailing fields vary by driver; grab rate-like numbers
+			local rates = {}
+			for n in line:gmatch("(%d+)M") do rates[#rates + 1] = tonumber(n) end
+			results[#results + 1] = {
+				mac = mac:upper(),
+				signal = -60, noise = -95,
+				rx_rate = (rates[1] or 0) * 1000,
+				tx_rate = (rates[2] or rates[1] or 0) * 1000,
+				rx_packets = 0, tx_packets = 0,
+				rx_bytes = 0, tx_bytes = 0,
+			}
+		end
+	end
+	return { results = results }
+end
+
+local function freqlist(dev)
+	local meta = DEV[dev]
+	local chans = meta and meta.band == "2g"
+		and { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 }
+		or { 36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161, 165 }
+	local results = {}
+	for _, ch in ipairs(chans) do
+		results[#results + 1] = {
+			channel = ch,
+			mhz = chan_freq(meta and meta.band or "5g", ch),
+			restricted = false,
+		}
+	end
+	return { results = results }
+end
+
+local methods = {
+	devices = function() return { devices = { "ra0", "rai0", "apcli0", "apclii0" } } end,
+	info = function(a) return info(a.device or "") end,
+	scan = function(a) return scan(a.device or "") end,
+	assoclist = function(a) return assoclist(a.device or "") end,
+	freqlist = function(a) return freqlist(a.device or "") end,
+	txpowerlist = function()
+		return { results = { { dbm = 20, mw = 100 }, { dbm = 17, mw = 50 },
+			{ dbm = 14, mw = 25 }, { dbm = 10, mw = 10 } } }
+	end,
+	countrylist = function()
+		return { results = { { code = "CN", name = "China" } } }
+	end,
+}
+
+local action, method = arg[1], arg[2]
+if action == "list" then
+	local list = {}
+	for name in pairs(methods) do
+		list[name] = (name == "devices" or name == "countrylist")
+			and {} or { device = "String" }
+	end
+	print(cjson.encode(list))
+elseif action == "call" and methods[method] then
+	local input = io.read("*a") or "{}"
+	local ok, args = pcall(cjson.decode, input)
+	print(cjson.encode(methods[method](ok and args or {})))
+end
