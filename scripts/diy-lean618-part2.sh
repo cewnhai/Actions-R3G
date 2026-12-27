@@ -395,3 +395,33 @@ grep -q 'r3g_vif_belongs' "$mtkwifi_sbin"
 grep -q 'r3g_vif_belongs' "$mt7615_lua"
 echo "mtwifi atomic dat write + band-scoped reload injected"
 
+
+# ApCli scan SSID hex decode (2026-12-27, on-device): closed
+# driver get_site_survey returns non-ASCII SSIDs as 0x<hex of
+# UTF-8 bytes> (e.g. 十三幺 -> 0xE58D81E4B889E5B9BA), and
+# scan_ap passed it through verbatim, so LuCI showed hex.
+# Decode 0x... back to raw bytes in scan_ap; selecting it then
+# writes the real UTF-8 SSID into ApCliSsid. ASCII untouched.
+python3 - "$mtkwifi_lua" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = '            tmp.ssid = mtkwifi.__trim(string.sub(line, xx.SSID[1], xx.SSID[1]+xx.SSID[2]))'
+new = old + '''
+            -- R3G local fix (2026-12-27): driver hex-encodes
+            -- non-ASCII SSIDs as 0x<UTF-8 bytes>; decode.
+            local hex = string.match(tmp.ssid, "^0x([0-9A-Fa-f]+)$")
+            if hex and #hex % 2 == 0 then
+                tmp.ssid = string.gsub(hex, "..", function(b)
+                    return string.char(tonumber(b, 16))
+                end)
+            end'''
+if 'R3G local fix (2026-12-27): driver hex-encodes' in s:
+    pass
+elif s.count(old) == 1:
+    open(p, 'w').write(s.replace(old, new))
+else:
+    sys.exit('ERROR: scan_ap ssid anchor not unique')
+PYEOF
+grep -q 'driver hex-encodes' "$mtkwifi_lua"
+echo "mtwifi scan SSID hex decode injected"
