@@ -1,0 +1,12 @@
+#!/bin/sh
+# R3G mtwifi-cfg: generate UCI wireless when the closed-driver
+# interfaces appear, then bring wifi up via netifd.
+[ "$ACTION" = "add" ] || exit 0
+case "$INTERFACE" in
+	ra0|rai0) ;;
+	*) exit 0 ;;
+esac
+if [ ! -f /etc/config/wireless ]; then
+	/sbin/wifi config
+	/sbin/wifi up
+fi
