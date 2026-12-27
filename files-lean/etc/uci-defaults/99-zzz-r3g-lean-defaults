@@ -86,13 +86,16 @@ done
 uci -q set ttyd.@ttyd[0].command='/bin/login -f root'
 uci -q commit ttyd
 
-# WiFi bridge service: closed-driver ra0/rai0 come up unbridged;
-# enable the boot service that ups + bridges them into br-lan.
-# chmod first in case the overlay lost the executable bit.
-if [ -f /etc/init.d/r3g-wifi-bridge ]; then
-    chmod +x /etc/init.d/r3g-wifi-bridge
-    /etc/init.d/r3g-wifi-bridge enable
-    /etc/init.d/r3g-wifi-bridge start
+# mtwifi-cfg minimal port (2026-12-27): netifd handler + dat
+# translation replace luci-app-mtwifi and r3g-wifi-bridge (both
+# removed; netifd now ups/bridges ra0/rai0 via UCI wireless).
+# Generate default dual-band 1004/open UCI wireless if absent.
+# Existing UCI wireless (keep-settings upgrade) is left untouched:
+# UCI is the source of truth, dat is rewritten on every setup.
+chmod +x /sbin/mtwifi_cfg /lib/netifd/wireless/mtwifi.sh 2>/dev/null
+if [ ! -f /etc/config/wireless ]; then
+    touch /etc/config/wireless
+    /sbin/wifi config
 fi
 
 # Preserve OpenClash/OpenList data across keep-settings sysupgrade:
