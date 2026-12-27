@@ -94,7 +94,11 @@ local function encryption(auth)
 	return enc
 end
 
+local ALIAS = { radio0 = "ra0", radio1 = "rai0" }
+local function resolve(dev) return ALIAS[dev] or dev end
+
 local function info(dev)
+	dev = resolve(dev)
 	local meta = DEV[dev]
 	if not meta then return {} end
 	local iw = run("iwconfig " .. dev)
@@ -115,26 +119,37 @@ local function info(dev)
 		ssid = meta.sta and dat_get(meta.dat, "ApCliSsid")
 			or dat_get(meta.dat, "SSID1")
 	end
+	-- LuCI CBIWifiFrequencyValue: width options come from
+	-- WifiDevice.getHTModes() = dev.iwinfo.htmodes (array) gated
+	-- by hwmodes (n/ac); mode AC additionally gated by
+	-- hasSystemFeature('hostapd','11ac') -- see hostapd shim.
+	local htbw = tonumber(dat_get(meta.dat, "HT_BW")) or 0
+	local vhtbw = tonumber(dat_get(meta.dat, "VHT_BW")) or 0
+	local htmode = meta.band == "2g" and (htbw == 1 and "HT40" or "HT20")
+		or (vhtbw == 1 and "VHT80" or htbw == 1 and "VHT40" or "VHT20")
 	return {
 		type = "mtwifi",
+		htmode = htmode,
 		ssid = decode_ssid(ssid or ""),
 		bssid = bssid and bssid:upper() or nil,
 		mode = meta.sta and "Client" or "Master",
 		channel = channel,
 		frequency = freq,
 		txpower = tonumber(txp) or 20,
-		bitrate = rate and math.floor(tonumber(rate) * 1000) or nil,
+		bitrate = rate and math.floor(tonumber(rate) * 1000) or (meta.band == "5g" and 867000 or 300000),
 		signal = 0, noise = -95, quality = 70, quality_max = 70,
 		encryption = encryption((auth or "OPEN") .. "/" .. (encr or "NONE")),
 		hwmodes = meta.hwmodes,
 		htmodes = meta.band == "2g" and { "HT20", "HT40" }
 			or { "HT20", "HT40", "VHT20", "VHT40", "VHT80" },
+		hardware = { id = { dev, meta.hw:match("MT%w+") }, name = meta.hw },
 		hardware_name = meta.hw,
 		country = "CN",
 	}
 end
 
 local function scan(dev)
+	dev = resolve(dev)
 	local meta = DEV[dev]
 	if not meta then return { results = {} } end
 	run("iwpriv " .. dev .. " set SiteSurvey=1")
@@ -163,6 +178,7 @@ local function scan(dev)
 end
 
 local function assoclist(dev)
+	dev = resolve(dev)
 	local results = {}
 	local out = run("iwpriv " .. dev .. " get_mac_table")
 	for line in out:gmatch("[^\n]+") do
@@ -174,10 +190,9 @@ local function assoclist(dev)
 			results[#results + 1] = {
 				mac = mac:upper(),
 				signal = -60, noise = -95,
-				rx_rate = (rates[1] or 0) * 1000,
-				tx_rate = (rates[2] or rates[1] or 0) * 1000,
-				rx_packets = 0, tx_packets = 0,
-				rx_bytes = 0, tx_bytes = 0,
+				rx = { rate = (rates[1] or 0) * 1000000, packets = 0, bytes = 0 },
+				tx = { rate = (rates[2] or rates[1] or 0) * 1000000, packets = 0, bytes = 0 },
+				authorized = true, authenticated = true,
 			}
 		end
 	end
@@ -185,15 +200,23 @@ local function assoclist(dev)
 end
 
 local function freqlist(dev)
+	dev = resolve(dev)
 	local meta = DEV[dev]
-	local chans = meta and meta.band == "2g"
+	if not meta then return { results = {} } end
+	local chans = meta.band == "2g"
 		and { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 }
 		or { 36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161, 165 }
 	local results = {}
 	for _, ch in ipairs(chans) do
 		results[#results + 1] = {
 			channel = ch,
-			mhz = chan_freq(meta and meta.band or "5g", ch),
+			mhz = chan_freq(meta.band, ch),
+			-- LuCI CBIWifiFrequencyValue skips entries without a
+			-- numeric band (band = '%dg':format(entry.band)) and
+			-- only offers a band when its channel list is
+			-- non-empty; without this 2.4G had no selectable
+			-- band/channel at all (2026-12-28 on-device).
+			band = meta.band == "2g" and 2 or 5,
 			restricted = false,
 		}
 	end
@@ -211,7 +234,7 @@ local methods = {
 			{ dbm = 14, mw = 25 }, { dbm = 10, mw = 10 } } }
 	end,
 	countrylist = function()
-		return { results = { { code = "CN", name = "China" } } }
+		return { results = { { iso3166 = "CN", country = "China" } } }
 	end,
 }
 

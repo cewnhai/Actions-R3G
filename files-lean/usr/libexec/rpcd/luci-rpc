@@ -1,0 +1,173 @@
+#!/usr/bin/lua
+-- R3G UI phase 2 fix (2026-12-28): LuCI wireless overview does
+-- NOT call ubus iwinfo info; network.js calls luci-rpc
+-- getWirelessDevices, whose stock C plugin (rpcd-mod-luci)
+-- embeds libiwinfo/wext directly, bypassing our iwinfo plugin
+-- (hence Generic unknown / auto / ? Mbit/s despite correct
+-- ubus iwinfo info). This executable plugin replaces luci.so
+-- (uci-defaults moves it aside, reversible) and implements the
+-- six luci-rpc methods LuCI uses, injecting our iwinfo data
+-- into network.wireless status for getWirelessDevices.
+local cjson = require "cjson"
+
+local function run(cmd)
+	local f = io.popen(cmd .. " 2>/dev/null")
+	if not f then return "" end
+	local s = f:read("*a") or ""
+	f:close()
+	return s
+end
+
+local function readfile(p)
+	local f = io.open(p, "r")
+	if not f then return "" end
+	local s = f:read("*a") or ""
+	f:close()
+	return s
+end
+
+local function iwinfo_info(dev)
+	local out = run("echo '{\"device\":\"" .. dev ..
+		"\"}' | /usr/libexec/rpcd/iwinfo call info")
+	local ok, t = pcall(cjson.decode, out)
+	return ok and t or {}
+end
+
+local RADIO_IF = { radio0 = "ra0", radio1 = "rai0" }
+
+local function getWirelessDevices()
+	local ok, st = pcall(cjson.decode,
+		run("ubus call network.wireless status"))
+	if not ok or type(st) ~= "table" then st = {} end
+	for radio, dev in pairs(st) do
+		if type(dev) == "table" then
+			local ap = RADIO_IF[radio]
+			if ap then dev.iwinfo = iwinfo_info(ap) end
+			if type(dev.interfaces) == "table" then
+				for _, iface in ipairs(dev.interfaces) do
+					if iface.ifname then
+						iface.iwinfo = iwinfo_info(iface.ifname)
+					end
+				end
+			end
+		end
+	end
+	return st
+end
+
+local function getNetworkDevices()
+	local devs = {}
+	local ipaddr = {}
+	for line in run("ip -o addr show"):gmatch("[^\n]+") do
+		local ifn, fam, addr, plen = line:match(
+			"^%d+:%s+(%S+)%s+(inet6?)%s+([0-9a-fA-F.:]+)/(%d+)")
+		if ifn then
+			ifn = ifn:gsub("@.*$", "")
+			ipaddr[ifn] = ipaddr[ifn] or {}
+			local e = { address = addr, netmask = tonumber(plen) }
+			if fam == "inet" then
+				ipaddr[ifn].v4 = ipaddr[ifn].v4 or {}
+				table.insert(ipaddr[ifn].v4, e)
+			else
+				ipaddr[ifn].v6 = ipaddr[ifn].v6 or {}
+				table.insert(ipaddr[ifn].v6, e)
+			end
+		end
+	end
+	for name in run("ls /sys/class/net"):gmatch("%S+") do
+		local base = "/sys/class/net/" .. name .. "/"
+		local stats = {}
+		for _, k in ipairs({ "rx_bytes", "tx_bytes", "rx_packets",
+			"tx_packets", "rx_errors", "tx_errors" }) do
+			stats[k] = tonumber(readfile(base .. "statistics/" .. k)) or 0
+		end
+		local ports = {}
+		for p in run("ls " .. base .. "brif 2>/dev/null"):gmatch("%S+") do
+			ports[#ports + 1] = p
+		end
+		local oper = readfile(base .. "operstate"):gsub("%s", "")
+		devs[name] = {
+			mac = readfile(base .. "address"):gsub("%s", ""):upper(),
+			mtu = tonumber(readfile(base .. "mtu")) or 1500,
+			ifindex = tonumber(readfile(base .. "ifindex")) or 0,
+			link = oper == "up",
+			flags = { up = oper == "up" },
+			stats = stats,
+			type = "Ethernet",
+			devtype = #ports > 0 and "bridge" or "ethernet",
+			bridge = #ports > 0 or nil,
+			ports = #ports > 0 and ports or nil,
+			ipaddrs = ipaddr[name] and ipaddr[name].v4 or {},
+			ip6addrs = ipaddr[name] and ipaddr[name].v6 or {},
+			wireless = name:match("^ra") ~= nil or
+				name:match("^apcli") ~= nil or nil,
+		}
+	end
+	return devs
+end
+
+local function leases()
+	local out = {}
+	for line in readfile("/tmp/dhcp.leases"):gmatch("[^\n]+") do
+		local exp, mac, ip, host = line:match(
+			"^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		if mac then
+			out[#out + 1] = {
+				expires = tonumber(exp), macaddr = mac:upper(),
+				ipaddr = ip, hostname = host ~= "*" and host or nil,
+			}
+		end
+	end
+	return out
+end
+
+local function getDHCPLeases()
+	return { leases = leases(), leases6 = {} }
+end
+
+local function getHostHints()
+	local hints = {}
+	for _, l in ipairs(leases()) do
+		hints[l.macaddr] = { name = l.hostname,
+			ipaddrs = { l.ipaddr }, ip6addrs = {} }
+	end
+	for line in readfile("/proc/net/arp"):gmatch("[^\n]+") do
+		local ip, mac = line:match("^(%d+%.%d+%.%d+%.%d+)%s+%S+%s+%S+%s+(%S+)")
+		if mac and mac ~= "00:00:00:00:00:00" then
+			mac = mac:upper()
+			hints[mac] = hints[mac] or { ipaddrs = {}, ip6addrs = {} }
+			local found = false
+			for _, a in ipairs(hints[mac].ipaddrs) do
+				if a == ip then found = true end
+			end
+			if not found then
+				hints[mac].ipaddrs[#hints[mac].ipaddrs + 1] = ip
+			end
+		end
+	end
+	return hints
+end
+
+local function getBoardJSON()
+	local ok, t = pcall(cjson.decode, readfile("/etc/board.json"))
+	return ok and t or {}
+end
+
+local methods = {
+	getWirelessDevices = getWirelessDevices,
+	getNetworkDevices = getNetworkDevices,
+	getDHCPLeases = getDHCPLeases,
+	getHostHints = getHostHints,
+	getDUIDHints = function() return {} end,
+	getBoardJSON = getBoardJSON,
+}
+
+local action, method = arg[1], arg[2]
+if action == "list" then
+	local list = {}
+	for name in pairs(methods) do list[name] = {} end
+	print(cjson.encode(list))
+elseif action == "call" and methods[method] then
+	io.read("*a")
+	print(cjson.encode(methods[method]()))
+end
