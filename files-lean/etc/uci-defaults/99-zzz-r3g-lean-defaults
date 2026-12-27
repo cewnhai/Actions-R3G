@@ -92,12 +92,16 @@ uci -q commit ttyd
 # Generate default dual-band 1004/open UCI wireless if absent.
 # Existing UCI wireless (keep-settings upgrade) is left untouched:
 # UCI is the source of truth, dat is rewritten on every setup.
-chmod +x /sbin/mtwifi_cfg /lib/netifd/wireless/mtwifi.sh /usr/libexec/rpcd/iwinfo 2>/dev/null
+chmod +x /sbin/mtwifi_cfg /lib/netifd/wireless/mtwifi.sh /usr/libexec/rpcd/iwinfo /usr/libexec/rpcd/luci-rpc /usr/sbin/hostapd 2>/dev/null
 # UI phase 2: stock rpcd-mod-iwinfo (wext) cannot scan/assoclist on
 # closed drivers; move its .so aside so the executable plugin in
 # /usr/libexec/rpcd/iwinfo owns the ubus iwinfo object. Reversible:
 # mv back + /etc/init.d/rpcd restart.
 [ -f /usr/lib/rpcd/iwinfo.so ] && mv /usr/lib/rpcd/iwinfo.so /usr/lib/rpcd/iwinfo.so.stock
+# LuCI overview uses luci-rpc getWirelessDevices (stock luci.so
+# embeds libiwinfo/wext, bypassing our iwinfo plugin); replace
+# with executable plugin injecting our iwinfo. Reversible same way.
+[ -f /usr/lib/rpcd/luci.so ] && mv /usr/lib/rpcd/luci.so /usr/lib/rpcd/luci.so.stock
 /etc/init.d/rpcd restart 2>/dev/null
 if [ ! -f /etc/config/wireless ]; then
     touch /etc/config/wireless
