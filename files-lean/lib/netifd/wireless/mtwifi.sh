@@ -74,6 +74,7 @@ drv_mtwifi_setup() {
 	for_each_interface ap mtwifi_vif_config
 	for_each_interface sta mtwifi_vif_config
 
+	ifconfig "$ap_if" up 2>/dev/null
 	wireless_set_up
 	lock -u /tmp/mtwifi.lock
 }
