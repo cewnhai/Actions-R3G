@@ -10,10 +10,58 @@
 -- assoclist from iwpriv show stainfo (driver prints to dmesg;
 -- get_mac_table returned nothing on-device 2026-12-28).
 local cjson = require "cjson"
--- lua-cjson encodes empty table as {} ; LuCI expects results array
+-- lua-cjson encodes empty table as {} and cjson.empty_array is
+-- absent/ineffective on-device (2026-12-28: ra0 assoclist gave
+-- "results":{} and LuCI station list hung on collecting data).
+-- So mark arrays with a metatable and serialize output with our
+-- own encoder; cjson is only used for decoding input/cache.
+local ARRAY_MT = { __is_array = true }
 local function arr(t)
-	if #t == 0 and cjson.empty_array then return cjson.empty_array end
-	return t
+	return setmetatable(t, ARRAY_MT)
+end
+
+local function json_escape(s)
+	return '"' .. s:gsub('[%z\1-\31\\"]', function(c)
+		if c == '"' then return '\\"' end
+		if c == '\\' then return '\\\\' end
+		if c == '\n' then return '\\n' end
+		if c == '\r' then return '\\r' end
+		if c == '\t' then return '\\t' end
+		return string.format('\\u%04x', c:byte())
+	end) .. '"'
+end
+
+local json_encode
+json_encode = function(v)
+	local tv = type(v)
+	if tv == "nil" then return "null" end
+	if tv == "boolean" then return tostring(v) end
+	if tv == "number" then
+		if v == math.floor(v) and math.abs(v) < 1e15 then
+			return string.format("%d", v)
+		end
+		return string.format("%.14g", v)
+	end
+	if tv == "string" then return json_escape(v) end
+	if tv ~= "table" then return "null" end
+	local mt = getmetatable(v)
+	local n = #v
+	local is_array = (mt and mt.__is_array) or n > 0
+	if is_array and n > 0 then
+		-- a table with string keys is an object even if #v > 0
+		for k in pairs(v) do
+			if type(k) ~= "number" then is_array = false break end
+		end
+	end
+	local parts = {}
+	if is_array then
+		for i = 1, n do parts[#parts + 1] = json_encode(v[i]) end
+		return "[" .. table.concat(parts, ",") .. "]"
+	end
+	for k, val in pairs(v) do
+		parts[#parts + 1] = json_escape(tostring(k)) .. ":" .. json_encode(val)
+	end
+	return "{" .. table.concat(parts, ",") .. "}"
 end
 
 local DEV = {
@@ -167,7 +215,7 @@ end
 local function scan(dev)
 	dev = resolve(dev)
 	local meta = DEV[dev]
-	if not meta then return { results = {} } end
+	if not meta then return { results = arr({}) } end
 	run("iwpriv " .. dev .. " set SiteSurvey=1")
 	run("sleep 2")
 	local out = run("iwpriv " .. dev .. " get_site_survey")
@@ -273,7 +321,7 @@ stainfo_fwd = function(dev)
 	local results = {}
 	for _, mac in ipairs(order) do results[#results + 1] = by_mac[mac] end
 	local f = io.open(cache, "w")
-	if f then f:write(cjson.encode(results)); f:close() end
+	if f then f:write(json_encode(arr(results))); f:close() end
 	f = io.open(cache .. ".ts", "w")
 	if f then f:write(os.time()); f:close() end
 	return results
@@ -288,7 +336,7 @@ end
 local function freqlist(dev)
 	dev = resolve(dev)
 	local meta = DEV[dev]
-	if not meta then return { results = {} } end
+	if not meta then return { results = arr({}) } end
 	local chans = meta.band == "2g"
 		and { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 }
 		or { 36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161, 165 }
@@ -306,7 +354,7 @@ local function freqlist(dev)
 			restricted = false,
 		}
 	end
-	return { results = results }
+	return { results = arr(results) }
 end
 
 local methods = {
@@ -331,10 +379,10 @@ if action == "list" then
 		list[name] = (name == "devices" or name == "countrylist")
 			and {} or { device = "String" }
 	end
-	print(cjson.encode(list))
+	print(json_encode(list))
 elseif action == "call" and methods[method] then
 	local input = io.read("*a") or "{}"
 	local ok, args = pcall(cjson.decode, input)
 	local ok2, res = pcall(methods[method], ok and args or {})
-	print(cjson.encode(ok2 and res or { results = arr({}) }))
+	print(json_encode(ok2 and res or { results = arr({}) }))
 end
