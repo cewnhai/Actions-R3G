@@ -45,6 +45,23 @@ local function getWirelessDevices()
 			if ap then dev.iwinfo = iwinfo_info(ap) end
 			if type(dev.interfaces) == "table" then
 				for _, iface in ipairs(dev.interfaces) do
+					-- cjson decode+encode turns [] into {}:
+					-- netifd status "vlans":[] would come back
+					-- as {}, and LuCI getVlans() does
+					-- `for (let vlan of vlans)` which throws
+					-- on a plain object; the wireless poll
+					-- chain has no catch, so the station
+					-- table hung on "Collecting data..."
+					-- forever (2026-12-28 on-device #28,
+					-- ubus assoclist itself was correct).
+					-- Drop empty vlans; keep real ones.
+					if type(iface.vlans) == "table"
+						and #iface.vlans == 0 then
+						iface.vlans = nil
+					end
+					if not iface.ifname and ap then
+						iface.ifname = ap
+					end
 					if iface.ifname then
 						iface.iwinfo = iwinfo_info(iface.ifname)
 					end
@@ -97,8 +114,8 @@ local function getNetworkDevices()
 			devtype = #ports > 0 and "bridge" or "ethernet",
 			bridge = #ports > 0 or nil,
 			ports = #ports > 0 and ports or nil,
-			ipaddrs = ipaddr[name] and ipaddr[name].v4 or {},
-			ip6addrs = ipaddr[name] and ipaddr[name].v6 or {},
+			ipaddrs = ipaddr[name] and ipaddr[name].v4 or nil,
+			ip6addrs = ipaddr[name] and ipaddr[name].v6 or nil,
 			wireless = name:match("^ra") ~= nil or
 				name:match("^apcli") ~= nil or nil,
 		}
@@ -122,20 +139,20 @@ local function leases()
 end
 
 local function getDHCPLeases()
-	return { leases = leases(), leases6 = {} }
+	return { leases = leases() }
 end
 
 local function getHostHints()
 	local hints = {}
 	for _, l in ipairs(leases()) do
 		hints[l.macaddr] = { name = l.hostname,
-			ipaddrs = { l.ipaddr }, ip6addrs = {} }
+			ipaddrs = { l.ipaddr } }
 	end
 	for line in readfile("/proc/net/arp"):gmatch("[^\n]+") do
 		local ip, mac = line:match("^(%d+%.%d+%.%d+%.%d+)%s+%S+%s+%S+%s+(%S+)")
 		if mac and mac ~= "00:00:00:00:00:00" then
 			mac = mac:upper()
-			hints[mac] = hints[mac] or { ipaddrs = {}, ip6addrs = {} }
+			hints[mac] = hints[mac] or { ipaddrs = {} }
 			local found = false
 			for _, a in ipairs(hints[mac].ipaddrs) do
 				if a == ip then found = true end

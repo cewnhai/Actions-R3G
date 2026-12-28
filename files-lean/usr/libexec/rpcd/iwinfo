@@ -192,6 +192,7 @@ local function info(dev)
 	local htmode = meta.band == "2g" and (htbw == 1 and "HT40" or "HT20")
 		or (vhtbw == 1 and "VHT80" or htbw == 1 and "VHT40" or "VHT20")
 	return {
+		ifname = dev,
 		type = "mtwifi",
 		htmode = htmode,
 		ssid = decode_ssid(ssid or ""),
@@ -247,13 +248,63 @@ end
 -- header line mentioning RSSI, take MAC lines after it; dedupe
 -- by MAC keeping last. Cache 10s in /tmp so info+assoclist in
 -- one LuCI poll trigger the driver only once.
-stainfo_fwd = function(dev)
+--
+-- LuCI polls both bands concurrently, and each rpcd call is its
+-- own process: without serialization ra0 and rai0 triggers
+-- interleave in the shared dmesg and each parser grabs the
+-- newest block regardless of band (2026-12-29: 5G signal showed
+-- --- while its station was listed under the other band).
+-- Serialize trigger+parse with an atomic mkdir lock (flock may
+-- not be compiled into busybox). Stale locks (>15s, holder died)
+-- are reclaimed; waiters give up after 20s and fall back to the
+-- cache/empty rather than hang the page. Cache is rechecked
+-- after acquiring, so queued same-band calls don't retrigger.
+local STAINFO_LOCK = "/tmp/iwinfo-stainfo.lock"
+local function stainfo_cache(dev)
 	local cache = "/tmp/iwinfo-stainfo-" .. dev
 	local ts = tonumber(readfile(cache .. ".ts")) or 0
 	if os.time() - ts < 10 then
 		local ok, v = pcall(cjson.decode, readfile(cache))
 		if ok and type(v) == "table" then return v end
 	end
+	return nil
+end
+local function stainfo_lock_acquire(dev)
+	local token = dev .. "-" .. os.time() .. "-"
+		.. (tostring({}):match("0x%x+") or "x")
+	local deadline = os.time() + 20
+	local empty_since = nil
+	while true do
+		local r = os.execute("mkdir " .. STAINFO_LOCK .. " 2>/dev/null")
+		if r == 0 or r == true then
+			local f = io.open(STAINFO_LOCK .. "/owner", "w")
+			if f then f:write(token .. "\n" .. os.time()); f:close() end
+			return token
+		end
+		local owner = readfile(STAINFO_LOCK .. "/owner")
+		local ts = tonumber(owner:match("\n(%d+)")) or 0
+		-- holder may die between mkdir and writing owner
+		if ts == 0 then
+			empty_since = empty_since or os.time()
+			ts = empty_since
+		end
+		if os.time() - ts > 15 then
+			os.execute("rm -rf " .. STAINFO_LOCK)
+		elseif os.time() >= deadline then
+			return nil
+		else
+			os.execute("sleep 0.1 2>/dev/null || sleep 1")
+		end
+	end
+end
+local function stainfo_lock_release(token)
+	local owner = readfile(STAINFO_LOCK .. "/owner")
+	if owner:match("^([^\n]*)") == token then
+		os.execute("rm -rf " .. STAINFO_LOCK)
+	end
+end
+local function stainfo_locked(dev)
+	local cache = "/tmp/iwinfo-stainfo-" .. dev
 	local before = run("dmesg | tail -n 5")
 	run("iwpriv " .. dev .. " show stainfo")
 	run("sleep 1")
@@ -327,6 +378,23 @@ stainfo_fwd = function(dev)
 	return results
 end
 
+stainfo_fwd = function(dev)
+	local cached = stainfo_cache(dev)
+	if cached then return cached end
+	local token = stainfo_lock_acquire(dev)
+	if not token then return stainfo_cache(dev) or {} end
+	-- another process may have refreshed this band while we queued
+	cached = stainfo_cache(dev)
+	if cached then
+		stainfo_lock_release(token)
+		return cached
+	end
+	local ok, res = pcall(stainfo_locked, dev)
+	stainfo_lock_release(token)
+	if ok and type(res) == "table" then return res end
+	return {}
+end
+
 local function assoclist(dev)
 	dev = resolve(dev)
 	if not DEV[dev] then return { results = arr({}) } end
@@ -358,17 +426,17 @@ local function freqlist(dev)
 end
 
 local methods = {
-	devices = function() return { devices = { "ra0", "rai0", "apcli0", "apclii0" } } end,
+	devices = function() return { devices = arr({ "ra0", "rai0", "apcli0", "apclii0" }) } end,
 	info = function(a) return info(a.device or "") end,
 	scan = function(a) return scan(a.device or "") end,
 	assoclist = function(a) return assoclist(a.device or "") end,
 	freqlist = function(a) return freqlist(a.device or "") end,
 	txpowerlist = function()
-		return { results = { { dbm = 20, mw = 100 }, { dbm = 17, mw = 50 },
-			{ dbm = 14, mw = 25 }, { dbm = 10, mw = 10 } } }
+		return { results = arr({ { dbm = 20, mw = 100 }, { dbm = 17, mw = 50 },
+			{ dbm = 14, mw = 25 }, { dbm = 10, mw = 10 } }) }
 	end,
 	countrylist = function()
-		return { results = { { iso3166 = "CN", country = "China" } } }
+		return { results = arr({ { iso3166 = "CN", country = "China" } }) }
 	end,
 }
 
@@ -376,8 +444,9 @@ local action, method = arg[1], arg[2]
 if action == "list" then
 	local list = {}
 	for name in pairs(methods) do
-		list[name] = (name == "devices" or name == "countrylist")
-			and {} or { device = "String" }
+		list[name] = (name == "devices" or name == "countrylist") and {}
+			or name == "assoclist" and { device = "String", mac = "String" }
+			or { device = "String" }
 	end
 	print(json_encode(list))
 elseif action == "call" and methods[method] then
