@@ -7,7 +7,8 @@
 -- plugin replaces it (uci-defaults moves the stock .so aside):
 -- info from iwconfig+dat, scan from iwpriv site survey (0x-hex
 -- SSID decoded, WPA1PSKWPA2PSK normalized to mixed WPA),
--- assoclist from iwpriv get_mac_table.
+-- assoclist from iwpriv show stainfo (driver prints to dmesg;
+-- get_mac_table returned nothing on-device 2026-12-28).
 local cjson = require "cjson"
 
 local DEV = {
@@ -97,6 +98,16 @@ end
 local ALIAS = { radio0 = "ra0", radio1 = "rai0" }
 local function resolve(dev) return ALIAS[dev] or dev end
 
+local stainfo_fwd
+local function strongest_signal(dev)
+	if not stainfo_fwd then return 0 end
+	local best = 0
+	for _, sta in ipairs(stainfo_fwd(dev)) do
+		if sta.signal and (best == 0 or sta.signal > best) then best = sta.signal end
+	end
+	return best
+end
+
 local function info(dev)
 	dev = resolve(dev)
 	local meta = DEV[dev]
@@ -137,7 +148,7 @@ local function info(dev)
 		frequency = freq,
 		txpower = tonumber(txp) or 20,
 		bitrate = rate and math.floor(tonumber(rate) * 1000) or (meta.band == "5g" and 867000 or 300000),
-		signal = 0, noise = -95, quality = 70, quality_max = 70,
+		signal = strongest_signal(dev), noise = -95, quality = 70, quality_max = 70,
 		encryption = encryption((auth or "OPEN") .. "/" .. (encr or "NONE")),
 		hwmodes = meta.hwmodes,
 		htmodes = meta.band == "2g" and { "HT20", "HT40" }
@@ -177,26 +188,85 @@ local function scan(dev)
 	return { results = results }
 end
 
-local function assoclist(dev)
-	dev = resolve(dev)
-	local results = {}
-	local out = run("iwpriv " .. dev .. " get_mac_table")
-	for line in out:gmatch("[^\n]+") do
+-- stainfo: `iwpriv <dev> show stainfo` prints station table to
+-- kernel log only. Columns include MAC, AID, RSSI0, RSSI1, PhMd,
+-- BW, MCS, Rate. Parse the newest block in dmesg: locate last
+-- header line mentioning RSSI, take MAC lines after it; dedupe
+-- by MAC keeping last. Cache 10s in /tmp so info+assoclist in
+-- one LuCI poll trigger the driver only once.
+stainfo_fwd = function(dev)
+	local cache = "/tmp/iwinfo-stainfo-" .. dev
+	local ts = tonumber(readfile(cache .. ".ts")) or 0
+	if os.time() - ts < 10 then
+		local ok, v = pcall(cjson.decode, readfile(cache))
+		if ok and type(v) == "table" then return v end
+	end
+	local before = run("dmesg | tail -n 5")
+	run("iwpriv " .. dev .. " show stainfo")
+	run("sleep 1")
+	local out = run("dmesg | tail -n 500")
+	if out:sub(-#before) == before and before ~= "" then
+		-- no new output (no stations / driver silent)
+		local f = io.open(cache, "w"); if f then f:write("[]"); f:close() end
+		f = io.open(cache .. ".ts", "w"); if f then f:write(os.time()); f:close() end
+		return {}
+	end
+	local lines = {}
+	for line in out:gmatch("[^\n]+") do lines[#lines + 1] = line end
+	local start = 1
+	for i, line in ipairs(lines) do
+		if line:find("RSSI") and line:find("MAC") then start = i + 1 end
+	end
+	local by_mac, order = {}, {}
+	for i = start, #lines do
+		local line = lines[i]
 		local mac = line:match("([0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f:]+)")
 		if mac and #mac == 17 then
-			-- trailing fields vary by driver; grab rate-like numbers
-			local rates = {}
-			for n in line:gmatch("(%d+)M") do rates[#rates + 1] = tonumber(n) end
-			results[#results + 1] = {
-				mac = mac:upper(),
-				signal = -60, noise = -95,
-				rx = { rate = (rates[1] or 0) * 1000000, packets = 0, bytes = 0 },
-				tx = { rate = (rates[2] or rates[1] or 0) * 1000000, packets = 0, bytes = 0 },
+			mac = mac:upper()
+			-- RSSI values: negative numbers in plausible range
+			local rssi = {}
+			for ns in line:gmatch("(-%d+)") do
+				local n = tonumber(ns)
+				if n >= -100 and n <= -10 then rssi[#rssi + 1] = n end
+			end
+			local sig = -60
+			if #rssi >= 2 then sig = math.floor((rssi[1] + rssi[2]) / 2 + 0.5)
+			elseif #rssi == 1 then sig = rssi[1] end
+			-- Rate: prefer explicit "<n>M", else largest plain
+			-- number after MAC that looks like a PHY rate
+			local rate = tonumber(line:match("(%d+%.?%d*)%s*M[^A-Za-z]"))
+				or tonumber(line:match("(%d+%.?%d*)M$"))
+			if not rate then
+				local rest = line:sub(line:find(mac, 1, true) + 17)
+				for ns in rest:gmatch("(%d+%.?%d*)") do
+					local n = tonumber(ns)
+					if n and n >= 6 and n <= 1733 and (not rate or n > rate) then
+						rate = n
+					end
+				end
+			end
+			if not by_mac[mac] then order[#order + 1] = mac end
+			by_mac[mac] = {
+				mac = mac, signal = sig, noise = -95,
+				rx = { rate = math.floor((rate or 0) * 1000000), packets = 0, bytes = 0 },
+				tx = { rate = math.floor((rate or 0) * 1000000), packets = 0, bytes = 0 },
 				authorized = true, authenticated = true,
 			}
 		end
 	end
-	return { results = results }
+	local results = {}
+	for _, mac in ipairs(order) do results[#results + 1] = by_mac[mac] end
+	local f = io.open(cache, "w")
+	if f then f:write(cjson.encode(results)); f:close() end
+	f = io.open(cache .. ".ts", "w")
+	if f then f:write(os.time()); f:close() end
+	return results
+end
+
+local function assoclist(dev)
+	dev = resolve(dev)
+	if not DEV[dev] then return { results = {} } end
+	return { results = stainfo(dev) }
 end
 
 local function freqlist(dev)
