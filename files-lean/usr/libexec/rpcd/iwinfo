@@ -10,6 +10,11 @@
 -- assoclist from iwpriv show stainfo (driver prints to dmesg;
 -- get_mac_table returned nothing on-device 2026-12-28).
 local cjson = require "cjson"
+-- lua-cjson encodes empty table as {} ; LuCI expects results array
+local function arr(t)
+	if #t == 0 and cjson.empty_array then return cjson.empty_array end
+	return t
+end
 
 local DEV = {
 	ra0 = { band = "2g", dat = "/etc/wireless/mt7615/mt7615.1.dat",
@@ -185,7 +190,7 @@ local function scan(dev)
 			}
 		end
 	end
-	return { results = results }
+	return { results = arr(results) }
 end
 
 -- stainfo: `iwpriv <dev> show stainfo` prints station table to
@@ -215,45 +220,56 @@ stainfo_fwd = function(dev)
 	for line in out:gmatch("[^\n]+") do lines[#lines + 1] = line end
 	local start = 1
 	for i, line in ipairs(lines) do
-		if line:find("RSSI") and line:find("MAC") then start = i + 1 end
+		if line:find("MIMOPS") or line:find("RSSI0") then start = i + 1 end
 	end
 	local by_mac, order = {}, {}
+	-- On-device each station spans several dmesg lines (MAC alone,
+	-- then AID..., RSSI pair, PhMd/BW/MCS/.../Rate). Collect the
+	-- segment from a MAC line to the next MAC/MaxCap and parse it.
+	local cur_mac, cur_seg = nil, nil
+	local function flush()
+		if not cur_mac then return end
+		local seg = table.concat(cur_seg, "\n")
+		local rssi = {}
+		for ns in seg:gmatch("(-%d+)") do
+			local n = tonumber(ns)
+			if n >= -100 and n <= -10 then rssi[#rssi + 1] = n end
+		end
+		local sig = -60
+		if #rssi >= 2 then sig = math.floor((rssi[1] + rssi[2]) / 2 + 0.5)
+		elseif #rssi == 1 then sig = rssi[1] end
+		-- Rate: largest plain number in PHY-rate range (segment
+		-- also has BW "80M", Idle, TIME; Rate is the max <=1733)
+		local rate = nil
+		for ns in seg:gmatch("(%d+%.?%d*)") do
+			local n = tonumber(ns)
+			if n and n >= 6 and n <= 1733 and (not rate or n > rate) then
+				rate = n
+			end
+		end
+		if not by_mac[cur_mac] then order[#order + 1] = cur_mac end
+		by_mac[cur_mac] = {
+			mac = cur_mac, signal = sig, noise = -95,
+			rx = { rate = math.floor((rate or 0) * 1000000), packets = 0, bytes = 0 },
+			tx = { rate = math.floor((rate or 0) * 1000000), packets = 0, bytes = 0 },
+			authorized = true, authenticated = true,
+		}
+		cur_mac, cur_seg = nil, nil
+	end
 	for i = start, #lines do
 		local line = lines[i]
 		local mac = line:match("([0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f:]+)")
 		if mac and #mac == 17 then
-			mac = mac:upper()
-			-- RSSI values: negative numbers in plausible range
-			local rssi = {}
-			for ns in line:gmatch("(-%d+)") do
-				local n = tonumber(ns)
-				if n >= -100 and n <= -10 then rssi[#rssi + 1] = n end
-			end
-			local sig = -60
-			if #rssi >= 2 then sig = math.floor((rssi[1] + rssi[2]) / 2 + 0.5)
-			elseif #rssi == 1 then sig = rssi[1] end
-			-- Rate: prefer explicit "<n>M", else largest plain
-			-- number after MAC that looks like a PHY rate
-			local rate = tonumber(line:match("(%d+%.?%d*)%s*M[^A-Za-z]"))
-				or tonumber(line:match("(%d+%.?%d*)M$"))
-			if not rate then
-				local rest = line:sub(line:find(mac, 1, true) + 17)
-				for ns in rest:gmatch("(%d+%.?%d*)") do
-					local n = tonumber(ns)
-					if n and n >= 6 and n <= 1733 and (not rate or n > rate) then
-						rate = n
-					end
-				end
-			end
-			if not by_mac[mac] then order[#order + 1] = mac end
-			by_mac[mac] = {
-				mac = mac, signal = sig, noise = -95,
-				rx = { rate = math.floor((rate or 0) * 1000000), packets = 0, bytes = 0 },
-				tx = { rate = math.floor((rate or 0) * 1000000), packets = 0, bytes = 0 },
-				authorized = true, authenticated = true,
-			}
+			flush()
+			cur_mac = mac:upper()
+			cur_seg = { line:sub(line:find(mac, 1, true) + 17) }
+		elseif line:find("MaxCap") then
+			flush()
+		elseif cur_seg then
+			cur_seg[#cur_seg + 1] = line:gsub("^%[%s*%d+%.%d+%]%s*", "")
 		end
 	end
+	flush()
 	local results = {}
 	for _, mac in ipairs(order) do results[#results + 1] = by_mac[mac] end
 	local f = io.open(cache, "w")
@@ -265,8 +281,8 @@ end
 
 local function assoclist(dev)
 	dev = resolve(dev)
-	if not DEV[dev] then return { results = {} } end
-	return { results = stainfo(dev) }
+	if not DEV[dev] then return { results = arr({}) } end
+	return { results = arr(stainfo_fwd(dev)) }
 end
 
 local function freqlist(dev)
@@ -319,5 +335,6 @@ if action == "list" then
 elseif action == "call" and methods[method] then
 	local input = io.read("*a") or "{}"
 	local ok, args = pcall(cjson.decode, input)
-	print(cjson.encode(methods[method](ok and args or {})))
+	local ok2, res = pcall(methods[method], ok and args or {})
+	print(cjson.encode(ok2 and res or { results = arr({}) }))
 end
