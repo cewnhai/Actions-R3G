@@ -205,20 +205,27 @@ local function info(dev)
 	local vhtbw = tonumber(dat_get(meta.dat, "VHT_BW")) or 0
 	local htmode = meta.band == "2g" and (htbw == 1 and "HT40" or "HT20")
 		or (vhtbw == 1 and "VHT80" or htbw == 1 and "VHT40" or "VHT20")
-	-- Interface badge aligns with RAX3000M (iwinfo_mtk): for an
-	-- AP, signal carries the TX power and noise is 0, so LuCI
-	-- render_signal_badge prints "20 dBm" instead of the
-	-- strongest client's "-52/-95 dBm" (client signal/noise
-	-- still shows in the associated-stations table). A station
-	-- interface keeps its real uplink signal.
+	-- Interface badge: user wants the dual-value form
+	-- "-52/-95 dBm" (strongest associated client / noise
+	-- floor), NOT the RAX3000M iwinfo_mtk convention of
+	-- putting TX power in signal with noise 0 ("20 dBm",
+	-- rejected on-device 2026-12-29). AP with no clients:
+	-- signal 0 + noise -95 prints "---/-95 dBm". A station
+	-- interface keeps its real uplink signal; unassociated
+	-- STA is 0/0 ("--- dBm").
+	-- The badge icon percent is quality/quality_max
+	-- (WifiNetwork.getSignalPercent), NOT derived from
+	-- signal/noise: hardcoding 70/70 gave a permanently
+	-- full/grey-looking bar regardless of clients. Map
+	-- signal [-110,-40] dBm onto quality [0,70] so the
+	-- icon actually fills with the strongest client
+	-- (-52 dBm -> 58/70 = 82%, signal-075-100 icon) and
+	-- is empty (0) when nobody is associated.
 	local txpower = tonumber(txp) or 20
-	local signal, noise
-	if meta.sta then
-		signal = strongest_signal(dev)
-		noise = signal ~= 0 and -95 or 0
-	else
-		signal, noise = txpower, 0
-	end
+	local signal = strongest_signal(dev)
+	local noise = (meta.sta and signal == 0) and 0 or -95
+	local quality = signal ~= 0
+		and math.max(0, math.min(70, signal + 110)) or 0
 	return {
 		ifname = dev,
 		type = "mtwifi",
@@ -230,7 +237,8 @@ local function info(dev)
 		frequency = freq,
 		txpower = txpower,
 		bitrate = rate and math.floor(tonumber(rate) * 1000) or (meta.band == "5g" and 867000 or 300000),
-		signal = signal, noise = noise, quality = 70, quality_max = 70,
+		signal = signal, noise = noise,
+		quality = quality, quality_max = 70,
 		encryption = encryption((auth or "OPEN") .. "/" .. (encr or "NONE")),
 		hwmodes = meta.hwmodes,
 		hwmodes_text = meta.hwtext,
