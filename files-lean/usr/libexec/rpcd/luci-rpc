@@ -153,12 +153,32 @@ local function getHostHints()
 		if mac and mac ~= "00:00:00:00:00:00" then
 			mac = mac:upper()
 			hints[mac] = hints[mac] or { ipaddrs = {} }
+			hints[mac].ipaddrs = hints[mac].ipaddrs or {}
 			local found = false
 			for _, a in ipairs(hints[mac].ipaddrs) do
 				if a == ip then found = true end
 			end
 			if not found then
 				hints[mac].ipaddrs[#hints[mac].ipaddrs + 1] = ip
+			end
+		end
+	end
+	-- IPv6 neighbours: station Host column shows
+	-- "name (ipv4, ipv6)" on RAX; without ip6addrs ours
+	-- only ever showed the IPv4 half.
+	for line in run("ip -6 neigh show"):gmatch("[^\n]+") do
+		local ip, mac = line:match("^([0-9a-fA-F:]+)%s+dev%s+%S+%s+lladdr%s+(%S+)")
+		if ip and mac and not line:find("FAILED")
+			and not line:find("INCOMPLETE") then
+			mac = mac:upper()
+			hints[mac] = hints[mac] or {}
+			hints[mac].ip6addrs = hints[mac].ip6addrs or {}
+			local found = false
+			for _, a in ipairs(hints[mac].ip6addrs) do
+				if a == ip then found = true end
+			end
+			if not found then
+				hints[mac].ip6addrs[#hints[mac].ip6addrs + 1] = ip
 			end
 		end
 	end

@@ -138,20 +138,29 @@ local function decode_ssid(s)
 	return s
 end
 
--- authmode like WPA2PSK/AES, WPA1PSKWPA2PSK/TKIPAES, OPEN/NONE
+-- authmode like WPA2PSK/AES, WPA1PSKWPA2PSK/TKIPAES, OPEN/NONE.
+-- Dat mixed mode written by mtwifi_cfg is WPAPSKWPA2PSK (no "1"),
+-- scan reports WPA1PSKWPA2PSK: both must yield wpa {1,2} or LuCI
+-- prints "WPA2 PSK" instead of "mixed WPA/WPA2 PSK" (RAX format).
+-- WEP dat is WEPAUTO/WEP.
 local function encryption(auth)
 	auth = auth or ""
 	local mode, cipher = auth:match("^([^/]+)/?(.*)$")
 	mode = (mode or ""):upper()
-	local enc = { enabled = mode ~= "OPEN" and mode ~= "" }
-	if enc.enabled then
+	cipher = (cipher or ""):upper()
+	local enc = { enabled = not (mode == "" or (mode == "OPEN" and cipher ~= "WEP")) }
+	if enc.enabled and (mode:find("WEP") or cipher == "WEP") then
+		enc.wep = { "open", "shared" }
+		enc.ciphers = { "wep" }
+	elseif enc.enabled then
 		local wpa = {}
-		if mode:find("WPA1") or mode == "WPAPSK" or mode == "WPA" then wpa[#wpa + 1] = 1 end
+		if mode:find("WPA1") or mode:find("WPAPSK") or mode == "WPA" then wpa[#wpa + 1] = 1 end
 		if mode:find("WPA2") then wpa[#wpa + 1] = 2 end
 		if mode:find("WPA3") then wpa[#wpa + 1] = 3 end
 		if #wpa == 0 then wpa = { 2 } end
 		enc.wpa = wpa
-		enc.authentication = { mode:find("PSK") and "psk" or "802.1x" }
+		enc.authentication = { mode:find("PSK") and "psk"
+			or mode:find("WPA3") and "sae" or "802.1x" }
 		local ciphers = {}
 		cipher = (cipher or ""):upper()
 		if cipher:find("TKIP") then ciphers[#ciphers + 1] = "tkip" end
@@ -223,11 +232,15 @@ local function info(dev)
 	-- is empty (0) when nobody is associated.
 	local txpower = tonumber(txp) or 20
 	local signal = strongest_signal(dev)
+	if meta.sta and signal == 0 then
+		signal = tonumber(iw:match("Signal level=(%-?%d+)")) or 0
+	end
 	local noise = (meta.sta and signal == 0) and 0 or -95
 	local quality = signal ~= 0
 		and math.max(0, math.min(70, signal + 110)) or 0
 	return {
 		ifname = dev,
+		phy = dev,
 		type = "mtwifi",
 		htmode = htmode,
 		ssid = decode_ssid(ssid or ""),
@@ -236,6 +249,7 @@ local function info(dev)
 		channel = channel,
 		frequency = freq,
 		txpower = txpower,
+		txpower_offset = 0,
 		bitrate = rate and math.floor(tonumber(rate) * 1000) or (meta.band == "5g" and 867000 or 300000),
 		signal = signal, noise = noise,
 		quality = quality, quality_max = 70,
@@ -247,7 +261,9 @@ local function info(dev)
 			or { "HT20", "HT40", "VHT20", "VHT40", "VHT80" },
 		hardware = { id = meta.hwid, name = meta.hw },
 		hardware_name = meta.hw,
-		country = "CN",
+		-- edit-modal Country line; dat CountryCode is what
+		-- mtwifi_cfg wrote from UCI, not a hardcoded CN
+		country = dat_get(meta.dat, "CountryCode") or "CN",
 	}
 end
 
@@ -272,6 +288,7 @@ local function scan(dev)
 				channel = tonumber(ch),
 				frequency = chan_freq(meta.band, ch),
 				signal = sig and math.floor(sig * 0.7 - 100) or -100,
+				noise = -95,
 				quality = sig, quality_max = 100,
 				encryption = encryption(sec),
 			}
@@ -385,7 +402,7 @@ local function stainfo_locked(dev)
 		-- iwinfo/LuCI rate unit is kbit/s (LuCI divides by
 		-- 1000), and LuCI prints rx.mhz unconditionally, so
 		-- mhz must always be present or it shows "undefined MHz".
-		local phmd, mhz, mcs, nss, sgi, rate, connected_time
+		local phmd, mhz, mcs, nss, sgi, rate, connected_time, idle
 		for _, line in ipairs(cur_seg) do
 			local f = {}
 			for part in (line .. "/"):gmatch("([^/]*)/") do
@@ -408,6 +425,7 @@ local function stainfo_locked(dev)
 				-- as a duration, RAX shows e.g. "3h 29m 47s");
 				-- without it LuCI's uptime column shows "-".
 				connected_time = tonumber(f[8])
+				idle = tonumber(f[6])
 			end
 		end
 		-- sanity cap per band (HT40 2ss / VHT80 2ss maxima);
@@ -442,6 +460,7 @@ local function stainfo_locked(dev)
 			-- made-up floor; stainfo reports no noise).
 			mac = cur_mac, signal = sig, signal_avg = sig, noise = 0,
 			connected_time = connected_time, -- nil: LuCI shows "-"
+			inactive = idle and idle * 1000 or nil, -- iwinfo: ms
 			rx = rateinfo(), tx = rateinfo(),
 			authorized = true, authenticated = true,
 		}
@@ -490,7 +509,33 @@ end
 local function assoclist(dev)
 	dev = resolve(dev)
 	if not DEV[dev] then return { results = arr({}) } end
-	return { results = arr(stainfo_fwd(dev)) }
+	local results = stainfo_fwd(dev)
+	-- Relay (ApCli) row: RAX station table lists the upstream
+	-- AP as a client station (apcli0, signal, rate). stainfo
+	-- on an ApCli vif is not verified on this driver, so when
+	-- it yields nothing synthesize the row from iwconfig.
+	if DEV[dev].sta and #results == 0 then
+		local iw = run("iwconfig " .. dev)
+		local bssid = iw:match("Access Point: ([0-9A-Fa-f:]+)")
+		if bssid and bssid ~= "00:00:00:00:00:00" then
+			local sig = tonumber(iw:match("Signal level=(%-?%d+)"))
+			local rate = tonumber(iw:match("Bit Rate=([%d%.]+) Mb/s")) or 0
+			local function rateinfo()
+				return { rate = math.floor(rate * 1000 + 0.5),
+					mhz = DEV[dev].band == "5g" and 80 or 40,
+					ht = DEV[dev].band == "2g",
+					vht = DEV[dev].band == "5g",
+					he = false, eht = false, packets = 0, bytes = 0 }
+			end
+			results = { {
+				mac = bssid:upper(), signal = sig or 0,
+				signal_avg = sig or 0, noise = 0,
+				rx = rateinfo(), tx = rateinfo(),
+				authorized = true, authenticated = true,
+			} }
+		end
+	end
+	return { results = arr(results) }
 end
 
 local function freqlist(dev)
@@ -511,7 +556,14 @@ local function freqlist(dev)
 			-- non-empty; without this 2.4G had no selectable
 			-- band/channel at all (2026-12-28 on-device).
 			band = meta.band == "2g" and 2 or 5,
-			restricted = false,
+			-- DFS channels are restricted but usable: flags
+			-- must be an array (LuCI does flags.includes) and
+			-- must not contain no_ir, or the channel vanishes
+			-- from the edit page (relay needs ch 52-64).
+			restricted = ch >= 52 and ch <= 64,
+			flags = arr((ch >= 52 and ch <= 64) and { "dfs" } or {}),
+			no_outdoor = false,
+			max_txpower = 20,
 		}
 	end
 	return { results = arr(results) }
@@ -524,11 +576,33 @@ local methods = {
 	assoclist = function(a) return assoclist(a.device or "") end,
 	freqlist = function(a) return freqlist(a.device or "") end,
 	txpowerlist = function()
-		return { results = arr({ { dbm = 20, mw = 100 }, { dbm = 17, mw = 50 },
-			{ dbm = 14, mw = 25 }, { dbm = 10, mw = 10 } }) }
+		-- hardware cap is 20 dBm (iwconfig Tx-Power); RAX
+		-- lists 24/25 dBm because its PA can, this one cannot
+		local results = {}
+		for dbm = 20, 0, -1 do
+			results[#results + 1] = { dbm = dbm,
+				mw = math.floor(10 ^ (dbm / 10) + 0.5) }
+		end
+		return { results = arr(results) }
 	end,
 	countrylist = function()
-		return { results = arr({ { iso3166 = "CN", country = "China" } }) }
+		local list = {
+			{ "CN", "China" }, { "TW", "Taiwan" }, { "HK", "Hong Kong" },
+			{ "MO", "Macao" }, { "US", "United States" }, { "JP", "Japan" },
+			{ "KR", "South Korea" }, { "SG", "Singapore" },
+			{ "MY", "Malaysia" }, { "TH", "Thailand" }, { "VN", "Vietnam" },
+			{ "PH", "Philippines" }, { "ID", "Indonesia" },
+			{ "IN", "India" }, { "AU", "Australia" }, { "NZ", "New Zealand" },
+			{ "CA", "Canada" }, { "GB", "United Kingdom" },
+			{ "DE", "Germany" }, { "FR", "France" }, { "IT", "Italy" },
+			{ "ES", "Spain" }, { "NL", "Netherlands" }, { "RU", "Russia" },
+			{ "BR", "Brazil" }, { "00", "World" },
+		}
+		local results = {}
+		for _, c in ipairs(list) do
+			results[#results + 1] = { iso3166 = c[1], country = c[2] }
+		end
+		return { results = arr(results) }
 	end,
 }
 
