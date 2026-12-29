@@ -64,15 +64,29 @@ json_encode = function(v)
 	return "{" .. table.concat(parts, ",") .. "}"
 end
 
+-- hwtext is what LuCI WifiDevice.getI18n() prints after the
+-- hardware name ("802.11" .. hwmodes_text, 'unknown' when the
+-- field is absent -- 2026-12-29 on-device: "MediaTek MT7603E
+-- unknown"). Align with RAX3000M/mtwifi-cfg iwinfo_mtk, which
+-- reports only the top modes: 2.4G "n", 5G "ac/n". hwmodes
+-- stays the full list (edit-page Legacy/N/AC gating uses it).
+-- hwid is the numeric PCI vendor/device/subsystem id array
+-- stock rpcd iwinfo emits (14c3:7603 / 14c3:7662).
 local DEV = {
 	ra0 = { band = "2g", dat = "/etc/wireless/mt7615/mt7615.1.dat",
-		hw = "MediaTek MT7603E", hwmodes = { "b", "g", "n" } },
+		hw = "MediaTek MT7603E", hwmodes = { "b", "g", "n" },
+		hwtext = "n", hwid = { 0x14c3, 0x7603, 0x14c3, 0x7603 } },
 	rai0 = { band = "5g", dat = "/etc/wireless/mt7615/mt7615.2.dat",
-		hw = "MediaTek MT7612E", hwmodes = { "a", "n", "ac" } },
+		hw = "MediaTek MT7612E", hwmodes = { "a", "n", "ac" },
+		hwtext = "ac/n", hwid = { 0x14c3, 0x7662, 0x14c3, 0x7662 } },
 	apcli0 = { band = "2g", dat = "/etc/wireless/mt7615/mt7615.1.dat",
-		hw = "MediaTek MT7603E", hwmodes = { "b", "g", "n" }, sta = true },
+		hw = "MediaTek MT7603E", hwmodes = { "b", "g", "n" },
+		hwtext = "n", hwid = { 0x14c3, 0x7603, 0x14c3, 0x7603 },
+		sta = true },
 	apclii0 = { band = "5g", dat = "/etc/wireless/mt7615/mt7615.2.dat",
-		hw = "MediaTek MT7612E", hwmodes = { "a", "n", "ac" }, sta = true },
+		hw = "MediaTek MT7612E", hwmodes = { "a", "n", "ac" },
+		hwtext = "ac/n", hwid = { 0x14c3, 0x7662, 0x14c3, 0x7662 },
+		sta = true },
 }
 
 local function run(cmd)
@@ -191,6 +205,20 @@ local function info(dev)
 	local vhtbw = tonumber(dat_get(meta.dat, "VHT_BW")) or 0
 	local htmode = meta.band == "2g" and (htbw == 1 and "HT40" or "HT20")
 		or (vhtbw == 1 and "VHT80" or htbw == 1 and "VHT40" or "VHT20")
+	-- Interface badge aligns with RAX3000M (iwinfo_mtk): for an
+	-- AP, signal carries the TX power and noise is 0, so LuCI
+	-- render_signal_badge prints "20 dBm" instead of the
+	-- strongest client's "-52/-95 dBm" (client signal/noise
+	-- still shows in the associated-stations table). A station
+	-- interface keeps its real uplink signal.
+	local txpower = tonumber(txp) or 20
+	local signal, noise
+	if meta.sta then
+		signal = strongest_signal(dev)
+		noise = signal ~= 0 and -95 or 0
+	else
+		signal, noise = txpower, 0
+	end
 	return {
 		ifname = dev,
 		type = "mtwifi",
@@ -200,14 +228,16 @@ local function info(dev)
 		mode = meta.sta and "Client" or "Master",
 		channel = channel,
 		frequency = freq,
-		txpower = tonumber(txp) or 20,
+		txpower = txpower,
 		bitrate = rate and math.floor(tonumber(rate) * 1000) or (meta.band == "5g" and 867000 or 300000),
-		signal = strongest_signal(dev), noise = -95, quality = 70, quality_max = 70,
+		signal = signal, noise = noise, quality = 70, quality_max = 70,
 		encryption = encryption((auth or "OPEN") .. "/" .. (encr or "NONE")),
 		hwmodes = meta.hwmodes,
+		hwmodes_text = meta.hwtext,
+		hwmode = meta.hwtext,
 		htmodes = meta.band == "2g" and { "HT20", "HT40" }
 			or { "HT20", "HT40", "VHT20", "VHT40", "VHT80" },
-		hardware = { id = { dev, meta.hw:match("MT%w+") }, name = meta.hw },
+		hardware = { id = meta.hwid, name = meta.hw },
 		hardware_name = meta.hw,
 		country = "CN",
 	}
