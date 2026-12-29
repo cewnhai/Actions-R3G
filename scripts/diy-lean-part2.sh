@@ -493,3 +493,35 @@ else:
 PYEOF
 grep -q 'WPA1PSKWPA2PSK' "$mtkwifi_lua"
 echo "mtwifi scan mixed-WPA authmode normalized"
+
+# LuCI encryption dropdown (2026-12-30, on-device): wireless.js
+# builds crypto_modes by UCI radio type (hwtype): only the
+# mac80211 branch (gated by hasSystemFeature hostapd/
+# wpa_supplicant) and broadcom branch offer psk/psk2/psk-mixed;
+# our type=mtwifi fell through to "none" only, so no WiFi
+# password could be set from the native page. UCI type must
+# stay mtwifi (netifd handler dispatch), so teach wireless.js
+# that mtwifi takes the mac80211 branch. Feature probes still
+# gate the rest: files-lean hostapd/wpa_supplicant shims answer
+# only 11ac/acs/wep, so SAE/OWE/EAP/11r/WPS stay hidden (the
+# closed driver + mtwifi_cfg cannot do them). Anchored +
+# idempotent; fails loudly if the luci feed layout changes.
+wireless_js=feeds/luci/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+test -f "$wireless_js"
+python3 - "$wireless_js" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+if "hwtype == 'mtwifi'" in s or 'hwtype == "mtwifi"' in s:
+    print("wireless.js: mtwifi hwtype already patched")
+    sys.exit(0)
+pat = re.compile(r"hwtype == (['\"])mac80211\1")
+n = len(pat.findall(s))
+if n == 0:
+    sys.exit("ERROR: no hwtype == 'mac80211' anchor in wireless.js")
+s = pat.sub(r"(hwtype == \1mac80211\1 || hwtype == \1mtwifi\1)", s)
+open(p, "w").write(s)
+print("wireless.js: patched %d hwtype check(s) for mtwifi" % n)
+PYEOF
+grep -q "hwtype == 'mtwifi'\|hwtype == \"mtwifi\"" "$wireless_js"
+echo "LuCI wireless.js mtwifi hwtype (encryption dropdown) patched"
