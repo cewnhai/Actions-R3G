@@ -25,6 +25,11 @@ local DEVS = {
 local ENC = {
 	none        = { "OPEN",         "NONE" },
 	wep         = { "WEPAUTO",      "WEP" },
+	-- LuCI offers these names once hostapd -vwep answers yes;
+	-- without them enc2dat fell back to WPA2PSK for a WEP pick
+	["wep-open"]   = { "WEPAUTO",   "WEP" },
+	["wep-shared"] = { "WEPAUTO",   "WEP" },
+	["wep+mixed"]  = { "WEPAUTO",   "WEP" },
 	psk         = { "WPAPSK",       "TKIPAES" },
 	["psk+tkip"] = { "WPAPSK",      "TKIP" },
 	["psk+aes"] = { "WPAPSK",       "AES" },
