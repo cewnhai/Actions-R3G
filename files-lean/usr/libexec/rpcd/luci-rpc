@@ -9,6 +9,85 @@
 -- six luci-rpc methods LuCI uses, injecting our iwinfo data
 -- into network.wireless status for getWirelessDevices.
 local cjson = require "cjson"
+-- lua-cjson decode+encode turns every [] into {} (empty Lua
+-- table). LuCI iterates several of these with for...of and
+-- throws "X is not iterable" on a plain object, with no catch
+-- in the poll/edit chains: vlans (station list hung, #28),
+-- interfaces (2.4G edit page TypeError, 2026-12-29). Same
+-- fix as the iwinfo plugin: mark arrays with a metatable and
+-- serialize with our own encoder; cjson only decodes.
+local ARRAY_MT = { __is_array = true }
+local function arr(t)
+	return setmetatable(t or {}, ARRAY_MT)
+end
+
+local function json_escape(s)
+	return '"' .. s:gsub('[%z\1-\31\\"]', function(c)
+		if c == '"' then return '\\"' end
+		if c == '\\' then return '\\\\' end
+		if c == '\n' then return '\\n' end
+		if c == '\r' then return '\\r' end
+		if c == '\t' then return '\\t' end
+		return string.format('\\u%04x', c:byte())
+	end) .. '"'
+end
+
+local json_encode
+json_encode = function(v)
+	local tv = type(v)
+	if tv == "nil" then return "null" end
+	if tv == "boolean" then return tostring(v) end
+	if tv == "number" then
+		if v == math.floor(v) and math.abs(v) < 1e15 then
+			return string.format("%d", v)
+		end
+		return string.format("%.14g", v)
+	end
+	if tv == "string" then return json_escape(v) end
+	if tv ~= "table" then return "null" end
+	local mt = getmetatable(v)
+	local n = #v
+	local is_array = (mt and mt.__is_array) or n > 0
+	if is_array and n > 0 then
+		for k in pairs(v) do
+			if type(k) ~= "number" then is_array = false break end
+		end
+	end
+	local parts = {}
+	if is_array then
+		for i = 1, n do parts[#parts + 1] = json_encode(v[i]) end
+		return "[" .. table.concat(parts, ",") .. "]"
+	end
+	for k, val in pairs(v) do
+		parts[#parts + 1] = json_escape(tostring(k)) .. ":" .. json_encode(val)
+	end
+	return "{" .. table.concat(parts, ",") .. "}"
+end
+
+-- Every field LuCI (or netifd/board.json consumers) treats as
+-- a list. Non-empty sequential tables encode as arrays anyway;
+-- this set rescues the empty ones after a cjson round-trip
+-- (network.wireless status, iwinfo info, board.json).
+local ARRAY_KEYS = {
+	interfaces = true, vlans = true, leases = true,
+	ports = true, ipaddrs = true, ip6addrs = true,
+	hwmodes = true, htmodes = true, id = true,
+	wpa = true, authentication = true, ciphers = true,
+	wep = true, flags = true, results = true,
+	devices = true, maclist = true, compat_version = true,
+	addresses = true, dns = true, routes = true,
+}
+
+local function mark_arrays(t)
+	if type(t) ~= "table" then return t end
+	for k, v in pairs(t) do
+		if type(v) == "table" then
+			if ARRAY_KEYS[k] then arr(v) end
+			mark_arrays(v)
+		end
+	end
+	return t
+end
 
 local function run(cmd)
 	local f = io.popen(cmd .. " 2>/dev/null")
@@ -43,22 +122,24 @@ local function getWirelessDevices()
 		if type(dev) == "table" then
 			local ap = RADIO_IF[radio]
 			if ap then dev.iwinfo = iwinfo_info(ap) end
-			if type(dev.interfaces) == "table" then
+			-- interfaces must always be a JSON array, even
+			-- when netifd reports none (radio down / no
+			-- vif): LuCI edit page does
+			-- `for (let iface of radios[name].interfaces)`
+			-- and {} / missing throws TypeError
+			-- (2026-12-29, entering 2.4G edit page).
+			dev.interfaces = arr(
+				type(dev.interfaces) == "table"
+				and dev.interfaces or {})
+			do
 				for _, iface in ipairs(dev.interfaces) do
-					-- cjson decode+encode turns [] into {}:
-					-- netifd status "vlans":[] would come back
-					-- as {}, and LuCI getVlans() does
-					-- `for (let vlan of vlans)` which throws
-					-- on a plain object; the wireless poll
-					-- chain has no catch, so the station
-					-- table hung on "Collecting data..."
-					-- forever (2026-12-28 on-device #28,
-					-- ubus assoclist itself was correct).
-					-- Drop empty vlans; keep real ones.
-					if type(iface.vlans) == "table"
-						and #iface.vlans == 0 then
-						iface.vlans = nil
-					end
+					-- vlans likewise: [] not {} (getVlans
+					-- for...of threw and the station
+					-- table hung, #28). Encoder + arr()
+					-- now keep the empty array intact.
+					iface.vlans = arr(
+						type(iface.vlans) == "table"
+						and iface.vlans or {})
 					if not iface.ifname and ap then
 						iface.ifname = ap
 					end
@@ -69,7 +150,7 @@ local function getWirelessDevices()
 			end
 		end
 	end
-	return st
+	return mark_arrays(st)
 end
 
 local function getNetworkDevices()
@@ -113,9 +194,9 @@ local function getNetworkDevices()
 			type = "Ethernet",
 			devtype = #ports > 0 and "bridge" or "ethernet",
 			bridge = #ports > 0 or nil,
-			ports = #ports > 0 and ports or nil,
-			ipaddrs = ipaddr[name] and ipaddr[name].v4 or nil,
-			ip6addrs = ipaddr[name] and ipaddr[name].v6 or nil,
+			ports = arr(ports),
+			ipaddrs = arr(ipaddr[name] and ipaddr[name].v4),
+			ip6addrs = arr(ipaddr[name] and ipaddr[name].v6),
 			wireless = name:match("^ra") ~= nil or
 				name:match("^apcli") ~= nil or nil,
 		}
@@ -139,7 +220,7 @@ local function leases()
 end
 
 local function getDHCPLeases()
-	return { leases = leases() }
+	return { leases = arr(leases()) }
 end
 
 local function getHostHints()
@@ -182,12 +263,16 @@ local function getHostHints()
 			end
 		end
 	end
+	for _, h in pairs(hints) do
+		h.ipaddrs = arr(h.ipaddrs)
+		h.ip6addrs = arr(h.ip6addrs)
+	end
 	return hints
 end
 
 local function getBoardJSON()
 	local ok, t = pcall(cjson.decode, readfile("/etc/board.json"))
-	return ok and t or {}
+	return mark_arrays(ok and t or {})
 end
 
 local methods = {
@@ -203,8 +288,8 @@ local action, method = arg[1], arg[2]
 if action == "list" then
 	local list = {}
 	for name in pairs(methods) do list[name] = {} end
-	print(cjson.encode(list))
+	print(json_encode(list))
 elseif action == "call" and methods[method] then
 	io.read("*a")
-	print(cjson.encode(methods[method]()))
+	print(json_encode(mark_arrays(methods[method]())))
 end
