@@ -128,9 +128,13 @@ local function setup()
 	set(kv, order, "HT_BW", tostring(htbw))
 	if dev.band == "5g" then set(kv, order, "VHT_BW", tostring(vhtbw)) end
 	if dc.txpower then
-		-- dat TXPower is a percentage-ish 0-100 scale on mt76xx
-		local p = tonumber(dc.txpower) or 100
-		if p > 100 then p = 100 end
+		-- UCI/LuCI txpower is dBm (iwinfo txpowerlist 0-20);
+		-- dat TXPower is percent 0-100. Legacy UCI 100 = full.
+		local dbm = tonumber(dc.txpower) or 20
+		local p
+		if dbm > 20 then p = 100
+		else p = math.floor(10 ^ ((dbm - 20) / 10) * 100 + 0.5) end
+		if p < 1 then p = 1 end
 		set(kv, order, "TXPower", tostring(p))
 	end
 	if dc.country then set(kv, order, "CountryCode", dc.country) end
