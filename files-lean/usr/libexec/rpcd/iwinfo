@@ -377,20 +377,29 @@ local function stainfo_locked(dev)
 		-- iwinfo/LuCI rate unit is kbit/s (LuCI divides by
 		-- 1000), and LuCI prints rx.mhz unconditionally, so
 		-- mhz must always be present or it shows "undefined MHz".
-		local phmd, mhz, mcs, nss, sgi, rate
+		local phmd, mhz, mcs, nss, sgi, rate, connected_time
 		for _, line in ipairs(cur_seg) do
 			local f = {}
 			for part in (line .. "/"):gmatch("([^/]*)/") do
 				f[#f + 1] = part:match("^%s*(.-)%s*$")
 			end
 			if #f >= 7 and f[1]:match("^%a+$") and f[2]:match("^%d+M$") then
+				-- MTK PhMd may be HTMIX/HTGF/CCK/OFDM, not
+				-- just HT/VHT; normalize for LuCI ht/vht flags
 				phmd = f[1]:upper()
+				if phmd:find("VHT") then phmd = "VHT"
+				elseif phmd:find("HT") then phmd = "HT" end
 				mhz = tonumber(f[2]:match("^(%d+)M$"))
 				local s, m = f[3]:match("^(%d+)S%-M(%d+)$")
 				if s then nss, mcs = tonumber(s), tonumber(m)
 				else mcs = tonumber(f[3]:match("M?(%d+)")) end
 				sgi = tonumber(f[4]) == 1
 				rate = tonumber(f[7])
+				-- TIME column: seconds associated. iwinfo
+				-- connected_time is in seconds (LuCI formats it
+				-- as a duration, RAX shows e.g. "3h 29m 47s");
+				-- without it LuCI's uptime column shows "-".
+				connected_time = tonumber(f[8])
 			end
 		end
 		-- sanity cap per band (HT40 2ss / VHT80 2ss maxima);
@@ -419,7 +428,12 @@ local function stainfo_locked(dev)
 		end
 		if not by_mac[cur_mac] then order[#order + 1] = cur_mac end
 		by_mac[cur_mac] = {
-			mac = cur_mac, signal = sig, noise = -95,
+			-- noise = 0 aligns with RAX3000M (iwinfo_mtk):
+			-- LuCI render_signal_badge then prints "-66 dBm"
+			-- only, instead of "-66/-95 dBm" (the -95 was a
+			-- made-up floor; stainfo reports no noise).
+			mac = cur_mac, signal = sig, signal_avg = sig, noise = 0,
+			connected_time = connected_time, -- nil: LuCI shows "-"
 			rx = rateinfo(), tx = rateinfo(),
 			authorized = true, authenticated = true,
 		}
