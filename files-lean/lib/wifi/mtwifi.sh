@@ -16,7 +16,7 @@ detect_mtwifi() {
 		set wireless.radio0.channel=auto
 		set wireless.radio0.htmode=HT40
 		set wireless.radio0.country=CN
-		set wireless.radio0.txpower=100
+		set wireless.radio0.txpower=20
 		set wireless.radio0.disabled=0
 		set wireless.default_radio0=wifi-iface
 		set wireless.default_radio0.device=radio0
@@ -30,7 +30,7 @@ detect_mtwifi() {
 		set wireless.radio1.channel=auto
 		set wireless.radio1.htmode=VHT80
 		set wireless.radio1.country=CN
-		set wireless.radio1.txpower=100
+		set wireless.radio1.txpower=20
 		set wireless.radio1.disabled=0
 		set wireless.default_radio1=wifi-iface
 		set wireless.default_radio1.device=radio1
