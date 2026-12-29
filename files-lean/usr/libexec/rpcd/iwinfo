@@ -392,52 +392,104 @@ local function stainfo_locked(dev)
 		local sig = -60
 		if #rssi >= 2 then sig = math.floor((rssi[1] + rssi[2]) / 2 + 0.5)
 		elseif #rssi == 1 then sig = rssi[1] end
-		-- PHY line is slash-separated per the header:
-		-- PhMd / BW / MCS / SGI / STBC / Idle / Rate / TIME
-		-- e.g. "VHT / 80M / 2S-M8 / 0 / 0 / 300 / 702 / 461".
-		-- Rate is Mbit/s. Do NOT grab the largest number in the
-		-- segment: TIME (seconds associated) is often larger
-		-- (2026-12-29 on-device: 2.4G station showed 905000
-		-- Mbit/s = TIME 905 misparsed, then scaled wrong).
+		-- Real stainfo rows are ONE whitespace-column line
+		-- (header: MAC MODE AID BSS PSM WMM MIMOPS
+		-- RSSI0/1/2/3 PhMd BW MCS SGI STBC Idle Rate [TIME]),
+		-- e.g. "... STA 1 0 1 1 3 -64/-63 VHT 80M 2S-M8 1 0
+		-- 12 702" or older "... 20001 1 0 1 1 3 -35 HTMIX
+		-- 20M 7 0 1 270 65". Newer drivers slash-pair the
+		-- per-direction values: "HE/HE_SU 160M/160M
+		-- 2S-M8/2S-M10 0/1 0/0 179 1729/2040". The previous
+		-- parser expected a slash-separated PHY line
+		-- ("VHT / 80M / ...") that this driver never prints,
+		-- so rate/mhz/MCS never matched and LuCI showed
+		-- "0 Mbit/s, 20 MHz" (2026-12-30 on-device) while
+		-- RSSI (regex over the segment) worked. Parse tokens:
+		-- locate the PhMd token, then BW/MCS/SGI/STBC/Idle/
+		-- Rate follow in fixed order. Rate is Mbit/s; do NOT
+		-- grab the largest number (Idle/TIME are often larger:
+		-- 2026-12-29 TIME 905 showed as 905000 Mbit/s).
 		-- iwinfo/LuCI rate unit is kbit/s (LuCI divides by
 		-- 1000), and LuCI prints rx.mhz unconditionally, so
 		-- mhz must always be present or it shows "undefined MHz".
-		local phmd, mhz, mcs, nss, sgi, rate, connected_time, idle
-		for _, line in ipairs(cur_seg) do
-			local f = {}
-			for part in (line .. "/"):gmatch("([^/]*)/") do
-				f[#f + 1] = part:match("^%s*(.-)%s*$")
+		local phmd, mhz, mcs, nss, sgi, connected_time, idle
+		local rate_rx, rate_tx
+		local function firstnum(tok)
+			return tok and tonumber(tok:match("^(%d+)")) or nil
+		end
+		local function parse_phy(f)
+			-- f = { PhMd, BW, MCS, SGI, STBC, Idle, Rate, TIME? }
+			local pm = (f[1] or ""):upper():match("^([%a_]+)")
+			if not pm then return false end
+			-- MTK PhMd may be HTMIX/HTGF/CCK/OFDM, not
+			-- just HT/VHT; normalize for LuCI ht/vht flags
+			if pm:find("VHT") then phmd = "VHT"
+			elseif pm:find("HT") then phmd = "HT"
+			else phmd = pm end
+			mhz = firstnum(f[2])
+			local s, m = (f[3] or ""):match("^(%d+)S%-M(%d+)")
+			if s then nss, mcs = tonumber(s), tonumber(m)
+			else mcs = firstnum(f[3]) end
+			sgi = firstnum(f[4]) == 1
+			idle = firstnum(f[6])
+			local r1, r2 = (f[7] or ""):match("^(%d+)/(%d+)$")
+			if r1 then
+				rate_rx, rate_tx = tonumber(r1), tonumber(r2)
+			else
+				rate_rx = firstnum(f[7])
+				rate_tx = rate_rx
 			end
-			if #f >= 7 and f[1]:match("^%a+$") and f[2]:match("^%d+M$") then
-				-- MTK PhMd may be HTMIX/HTGF/CCK/OFDM, not
-				-- just HT/VHT; normalize for LuCI ht/vht flags
-				phmd = f[1]:upper()
-				if phmd:find("VHT") then phmd = "VHT"
-				elseif phmd:find("HT") then phmd = "HT" end
-				mhz = tonumber(f[2]:match("^(%d+)M$"))
-				local s, m = f[3]:match("^(%d+)S%-M(%d+)$")
-				if s then nss, mcs = tonumber(s), tonumber(m)
-				else mcs = tonumber(f[3]:match("M?(%d+)")) end
-				sgi = tonumber(f[4]) == 1
-				rate = tonumber(f[7])
-				-- TIME column: seconds associated. iwinfo
-				-- connected_time is in seconds (LuCI formats it
-				-- as a duration, RAX shows e.g. "3h 29m 47s");
-				-- without it LuCI's uptime column shows "-".
+			-- TIME column: seconds associated (iwinfo
+			-- connected_time, LuCI uptime column). Only
+			-- trust it as the last field; trailing junk
+			-- columns on newer drivers are not TIME.
+			if f[8] and not f[9] then
 				connected_time = tonumber(f[8])
-				idle = tonumber(f[6])
+			end
+			return rate_rx ~= nil
+		end
+		local toks = {}
+		for tok in seg:gmatch("%S+") do
+			toks[#toks + 1] = tok:gsub(",$", "")
+		end
+		for i, tok in ipairs(toks) do
+			local pm = tok:upper():match("^([%a_]+)")
+			if pm and (pm:find("VHT") or pm:find("HT")
+				or pm == "CCK" or pm == "OFDM"
+				or pm == "HE" or pm == "EHT")
+				and (toks[i + 1] or ""):match("^%d+M") then
+				if parse_phy({ tok, toks[i + 1], toks[i + 2],
+					toks[i + 3], toks[i + 4], toks[i + 5],
+					toks[i + 6], toks[i + 7], toks[i + 8] }) then
+					break
+				end
+			end
+		end
+		if not rate_rx then
+			-- fallback: slash-separated PHY line
+			-- "VHT / 80M / 2S-M8 / 0 / 0 / 300 / 702 / 461"
+			for _, line in ipairs(cur_seg) do
+				local f = {}
+				for part in (line .. "/"):gmatch("([^/]*)/") do
+					f[#f + 1] = part:match("^%s*(.-)%s*$")
+				end
+				if #f >= 7 and f[1]:match("^%a+$")
+					and f[2]:match("^%d+M$") then
+					parse_phy(f)
+				end
 			end
 		end
 		-- sanity cap per band (HT40 2ss / VHT80 2ss maxima);
 		-- anything above is a misparse, report 0 rather than lie
 		local cap = (dev == "rai0" or dev == "apclii0") and 867 or 300
-		if not rate or rate < 0 or rate > cap then rate = 0 end
-		local function rateinfo()
+		if not rate_rx or rate_rx < 0 or rate_rx > cap then rate_rx = 0 end
+		if not rate_tx or rate_tx < 0 or rate_tx > cap then rate_tx = 0 end
+		local function rateinfo(rate)
 			local r = {
 				rate = math.floor(rate * 1000 + 0.5), -- kbit/s
 				mhz = mhz or 20,
 				ht = phmd == "HT", vht = phmd == "VHT",
-				he = false, eht = false,
+				he = phmd == "HE", eht = phmd == "EHT",
 				packets = 0, bytes = 0,
 			}
 			if phmd == "HT" and mcs then
@@ -461,7 +513,7 @@ local function stainfo_locked(dev)
 			mac = cur_mac, signal = sig, signal_avg = sig, noise = 0,
 			connected_time = connected_time, -- nil: LuCI shows "-"
 			inactive = idle and idle * 1000 or nil, -- iwinfo: ms
-			rx = rateinfo(), tx = rateinfo(),
+			rx = rateinfo(rate_rx), tx = rateinfo(rate_tx),
 			authorized = true, authenticated = true,
 		}
 		cur_mac, cur_seg = nil, nil

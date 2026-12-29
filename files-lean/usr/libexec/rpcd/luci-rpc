@@ -184,12 +184,34 @@ local function getNetworkDevices()
 			ports[#ports + 1] = p
 		end
 		local oper = readfile(base .. "operstate"):gsub("%s", "")
+		-- flags.up drives Device.isUp() -> WifiNetwork.isUp()
+		-- -> interface signal badge percent (isUp ? quality%
+		-- : -1 = grey signal-none icon). Closed-driver wifi
+		-- ifaces report operstate "unknown" while up and
+		-- passing traffic, so operstate=="up" left the badge
+		-- grey at -64/-95 dBm with a client associated
+		-- (2026-12-30 on-device; station row was blue because
+		-- its percent derives from signal directly). IFF_UP
+		-- in /sys/class/net/<dev>/flags is authoritative.
+		local flagbits = tonumber(
+			readfile(base .. "flags"):match("0x(%x+)"), 16) or 0
+		local function flag(bit)
+			return math.floor(flagbits / bit) % 2 == 1
+		end
 		devs[name] = {
 			mac = readfile(base .. "address"):gsub("%s", ""):upper(),
+			macaddr = readfile(base .. "address"):gsub("%s", ""):upper(),
 			mtu = tonumber(readfile(base .. "mtu")) or 1500,
 			ifindex = tonumber(readfile(base .. "ifindex")) or 0,
-			link = oper == "up",
-			flags = { up = oper == "up" },
+			-- stock luci-rpc link is an object; LuCI
+			-- getCarrier() reads link.carrier
+			link = { carrier = flag(0x40) or oper == "up" },
+			flags = {
+				up = flag(0x1), broadcast = flag(0x2),
+				loopback = flag(0x8), pointopoint = flag(0x10),
+				running = flag(0x40), noarp = flag(0x80),
+				promisc = flag(0x100), multicast = flag(0x1000),
+			},
 			stats = stats,
 			type = "Ethernet",
 			devtype = #ports > 0 and "bridge" or "ethernet",
