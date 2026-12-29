@@ -1,12 +1,21 @@
 #!/bin/sh
 # R3G closed driver has no hostapd (wpad deselected), but LuCI
-# wireless.js gates 802.11ac mode/width options on
-# hasSystemFeature('hostapd','11ac'), which rpcd luci
-# getFeatures derives from `hostapd -v11ac` exit code.
+# wireless.js gates options on hasSystemFeature('hostapd',...),
+# which rpcd luci getFeatures derives from `hostapd -v<feature>`
+# exit codes (and the binary merely existing makes
+# hasSystemFeature('hostapd') true, which together with the
+# diy-part2 wireless.js hwtype patch unlocks the psk/psk2/
+# psk-mixed encryption dropdown entries). Answer only what the
+# closed driver + mtwifi_cfg actually implement:
+#   11ac  MT7612E VHT80
+#   acs   dat AutoChannelSelect (channel "auto" in edit page)
+#   wep   dat WEPAUTO/WEP via mtwifi_cfg enc2dat
+# Do NOT claim sae/owe/eap/11ax/11be/11r/mesh/wps: mtwifi_cfg
+# cannot write those to dat, LuCI would offer dead options.
 # This shim only answers feature probes; it is NOT a daemon
 # and must never be started as one (netifd type is mtwifi).
 case "$1" in
-	-v11ac) exit 0 ;;
+	-v11ac|-vacs|-vwep) exit 0 ;;
 	-v*) exit 1 ;;
 	*) echo "hostapd shim: feature probe only" >&2; exit 1 ;;
 esac

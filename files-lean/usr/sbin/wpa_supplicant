@@ -1,0 +1,13 @@
+#!/bin/sh
+# R3G closed driver has no wpa_supplicant (wpad deselected);
+# STA/relay is ApCli via dat, driven by mtwifi_cfg. LuCI
+# wireless.js checks hasSystemFeature('wpa_supplicant') for
+# client-mode crypto options; rpcd luci getFeatures derives
+# that from this binary existing and probing -v<feature>.
+# Presence unlocks psk/psk2/psk-mixed for sta ifaces; claim no
+# optional features (eap/sae/owe/...) mtwifi_cfg cannot write
+# to dat. Probe-only shim, NOT a daemon; never start it.
+case "$1" in
+	-v*) exit 1 ;;
+	*) echo "wpa_supplicant shim: feature probe only" >&2; exit 1 ;;
+esac
