@@ -468,11 +468,18 @@ s = open(p).read()
 if "hwtype == 'mtwifi'" in s or 'hwtype == "mtwifi"' in s:
     print("wireless.js: mtwifi hwtype already patched")
     sys.exit(0)
-pat = re.compile(r"hwtype == (['\"])mac80211\1")
+pat = re.compile(r"hwtype ===? (['\"])mac80211\1")
 n = len(pat.findall(s))
 if n == 0:
     sys.exit("ERROR: no hwtype == 'mac80211' anchor in wireless.js")
 s = pat.sub(r"(hwtype == \1mac80211\1 || hwtype == \1mtwifi\1)", s)
+# The patch must land in the crypto_modes branch, not just
+# anywhere: #38 still showed "none" only, so verify the
+# region around crypto_modes mentions mtwifi and fail the
+# build loudly instead of shipping a silent no-op.
+i = s.find("crypto_modes")
+if i < 0 or "mtwifi" not in s[max(0, i - 2000):i + 4000]:
+    sys.exit("ERROR: mtwifi patch did not reach crypto_modes branch")
 open(p, "w").write(s)
 print("wireless.js: patched %d hwtype check(s) for mtwifi" % n)
 PYEOF
