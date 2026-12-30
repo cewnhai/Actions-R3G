@@ -47,7 +47,13 @@ json_encode = function(v)
 	local mt = getmetatable(v)
 	local n = #v
 	local is_array = (mt and mt.__is_array) or n > 0
-	if is_array and n > 0 then
+	-- A table with string keys is an object even when an
+	-- ARRAY_KEYS name marked it (luci-rpc getNetworkDevices
+	-- flags={up=...} was marked via flags=true and encoded
+	-- as [] because #flags==0, so LuCI flags.up was
+	-- undefined, isUp() false and the interface signal
+	-- badge stayed grey at -74/-95 dBm, #38 on-device).
+	if is_array then
 		-- a table with string keys is an object even if #v > 0
 		for k in pairs(v) do
 			if type(k) ~= "number" then is_array = false break end
@@ -241,7 +247,12 @@ local function info(dev)
 	return {
 		ifname = dev,
 		phy = dev,
-		type = "mtwifi",
+		-- LuCI WifiDevice.getType() may take hwtype from
+		-- iwinfo.type; wireless.js only offers WPA crypto
+		-- modes for mac80211/broadcom, so reporting mtwifi
+		-- left the encryption dropdown at "none" only
+		-- (#38) even with the diy wireless.js patch.
+		type = "mac80211",
 		htmode = htmode,
 		ssid = decode_ssid(ssid or ""),
 		bssid = bssid and bssid:upper() or nil,
