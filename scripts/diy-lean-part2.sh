@@ -533,6 +533,9 @@ echo "libiwinfo ra backend enabled via kmod-mt7603e"
 # NULL tail, assoclist leaves wrq.u.data.length uninitialized
 # and trusts a->Num unbounded (garbage Num -> buf overflow).
 # Patch the 001-ralink.patch file itself before build applies it.
+# MUST stay line-count neutral: iwinfo_ra.c hunk is @@ -0,0 +1,1000 @@,
+# net +2 lines in #42 pushed ra_get_frequency_offset's return/} past
+# the hunk count, patch dropped them -> EOF unclosed at line 1000.
 ra_patch=package/network/utils/iwinfo/patches/001-ralink.patch
 test -f "$ra_patch"
 python3 - "$ra_patch" <<'PYEOF'
@@ -540,6 +543,8 @@ import sys
 p=sys.argv[1]; s=open(p).read()
 def rep(old,new):
     global s
+    if old.count('\n') != new.count('\n'):
+        sys.exit('ERROR: ra rep not line-count neutral: '+old[:60])
     if new in s: return
     if s.count(old)!=1: sys.exit('ERROR: ra anchor not unique: '+old[:60])
     s=s.replace(old,new)
@@ -552,19 +557,16 @@ rep('+		filename = "/tmp/profiles/mt_dbdc_5g.dat";',
 rep('+		filename = "/tmp/profiles/mt_dbdc_2g.dat";',
     '+		filename = "/etc/wireless/mt7615/mt7615.1.dat";')
 rep("+\tif (!tail) {\n+\t\t*tail = '\\0';\n+\t}",
-    "+\tif (!tail)\n+\t\treturn p;")
+    "+\tif (!tail) {\n+\t\treturn p;\n+\t}")
 rep("+\tchar table[8192];", "+\tchar table[8192] = {0};")
 rep("""+\tstrcpy(wrq.ifr_ifrn.ifrn_name, ifname);
 +\twrq.u.data.pointer = (caddr_t)&table;
 +\twrq.u.data.flags = 0;""",
 """+\tstrcpy(wrq.ifr_ifrn.ifrn_name, ifname);
-+\twrq.u.data.pointer = (caddr_t)&table;
-+\twrq.u.data.length = sizeof(table);
++\twrq.u.data.pointer = (caddr_t)&table; wrq.u.data.length = sizeof(table);
 +\twrq.u.data.flags = 0;""")
 rep("+\tRT_802_11_MAC_TABLE *a = &table;",
-"""+\tRT_802_11_MAC_TABLE *a = (RT_802_11_MAC_TABLE *)table;
-+\tif (a->Num > MAX_LEN_OF_MAC_TABLE)
-+\t\ta->Num = MAX_LEN_OF_MAC_TABLE;""")
+    "+\tRT_802_11_MAC_TABLE *a = (RT_802_11_MAC_TABLE *)table; if (a->Num > MAX_LEN_OF_MAC_TABLE) a->Num = MAX_LEN_OF_MAC_TABLE;")
 rep("+\tstrcpy(buf, e->device_name);",
     '+\tsnprintf(buf, 64, "%s", e->device_name);')
 open(p,'w').write(s)
