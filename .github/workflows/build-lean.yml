@@ -105,6 +105,7 @@ jobs:
             CONFIG_PACKAGE_mt_wifi \
             CONFIG_PACKAGE_lua-cjson \
             CONFIG_PACKAGE_iwinfo \
+            CONFIG_PACKAGE_libiwinfo \
             CONFIG_MTK_CHIP_MT7603E_MT7612E \
             CONFIG_PACKAGE_luci-theme-argon \
             CONFIG_PACKAGE_luci-theme-maofan \
