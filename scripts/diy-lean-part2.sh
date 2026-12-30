@@ -524,3 +524,51 @@ grep -q 'CONFIG_PACKAGE_kmod-mt7603e),ra' "$iwinfo_mk" || {
   exit 1; }
 grep -E 'PKG_CONFIG_DEPENDS|IWINFO_BACKENDS' -A2 "$iwinfo_mk" | head -20
 echo "libiwinfo ra backend enabled via kmod-mt7603e"
+
+# ra backend adapt mt7603e/mt76x2e (2026-12-30, #41 on-device
+# iwinfo ra0 info segfault): upstream ra backend is mt7615d_dbdc
+# shaped: is_5g only knows rax/apclix (ours rai0/apclii0),
+# encryption reads /tmp/profiles/mt_dbdc_*.dat (ours
+# /etc/wireless/mt7615/mt7615.{1,2}.dat), ra_array_get derefs
+# NULL tail, assoclist leaves wrq.u.data.length uninitialized
+# and trusts a->Num unbounded (garbage Num -> buf overflow).
+# Patch the 001-ralink.patch file itself before build applies it.
+ra_patch=package/network/utils/iwinfo/patches/001-ralink.patch
+test -f "$ra_patch"
+python3 - "$ra_patch" <<'PYEOF'
+import sys
+p=sys.argv[1]; s=open(p).read()
+def rep(old,new):
+    global s
+    if new in s: return
+    if s.count(old)!=1: sys.exit('ERROR: ra anchor not unique: '+old[:60])
+    s=s.replace(old,new)
+rep('+\tif (!strncmp(ifname, "ra"MIDFIX5G, 3))',
+    '+\tif (!strncmp(ifname, "ra"MIDFIX5G, 3) || !strncmp(ifname, "rai", 3))')
+rep('+\telse if (!strncmp(ifname, "apcli"MIDFIX5G, 6))',
+    '+\telse if (!strncmp(ifname, "apcli"MIDFIX5G, 6) || !strncmp(ifname, "apclii", 6))')
+rep('+		filename = "/tmp/profiles/mt_dbdc_5g.dat";',
+    '+		filename = "/etc/wireless/mt7615/mt7615.2.dat";')
+rep('+		filename = "/tmp/profiles/mt_dbdc_2g.dat";',
+    '+		filename = "/etc/wireless/mt7615/mt7615.1.dat";')
+rep("+\tif (!tail) {\n+\t\t*tail = '\\0';\n+\t}",
+    "+\tif (!tail)\n+\t\treturn p;")
+rep("+\tchar table[8192];", "+\tchar table[8192] = {0};")
+rep("""+\tstrcpy(wrq.ifr_ifrn.ifrn_name, ifname);
++\twrq.u.data.pointer = (caddr_t)&table;
++\twrq.u.data.flags = 0;""",
+"""+\tstrcpy(wrq.ifr_ifrn.ifrn_name, ifname);
++\twrq.u.data.pointer = (caddr_t)&table;
++\twrq.u.data.length = sizeof(table);
++\twrq.u.data.flags = 0;""")
+rep("+\tRT_802_11_MAC_TABLE *a = &table;",
+"""+\tRT_802_11_MAC_TABLE *a = (RT_802_11_MAC_TABLE *)table;
++\tif (a->Num > MAX_LEN_OF_MAC_TABLE)
++\t\ta->Num = MAX_LEN_OF_MAC_TABLE;""")
+rep("+\tstrcpy(buf, e->device_name);",
+    '+\tsnprintf(buf, 64, "%s", e->device_name);')
+open(p,'w').write(s)
+PYEOF
+grep -q 'mt7615.2.dat' "$ra_patch" && grep -q '"rai"' "$ra_patch" || {
+  echo "ERROR: ra backend adapt missing in $ra_patch" >&2; exit 1; }
+echo "ra backend adapted for mt7603e/rai0/dat"
