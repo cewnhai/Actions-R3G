@@ -452,3 +452,28 @@ echo "mtwifi scan mixed-WPA authmode normalized"
 # SyntaxError Unexpected token '(' on-device. Encryption
 # options come from iwinfo reporting type="mac80211"
 # (files-lean rpcd iwinfo) + hostapd/wpa_supplicant shims.
+
+# libiwinfo ra backend (2026-12-30): lede iwinfo Makefile only
+# compiles the ralink backend (001-ralink.patch, probe matches
+# ra*/apcli*) when kmod-mt7615d_dbdc is selected, and nl80211
+# only with kmod-cfg80211. This build selects neither (closed
+# mt7603e/mt76x2e, open mt76 stripped), so IWINFO_BACKENDS was
+# empty and /usr/bin/iwinfo could not recognize ra0/rai0.
+# Backend is compile-time, there is no backend package to add;
+# trigger ra from our closed driver symbol instead. Do NOT
+# select kmod-mt7615d_dbdc/kmod-cfg80211 just for this: wrong
+# driver / no cfg80211 in closed driver.
+iwinfo_mk=package/network/utils/iwinfo/Makefile
+test -f "$iwinfo_mk"
+grep -q 'CONFIG_PACKAGE_kmod-mt7615d_dbdc' "$iwinfo_mk" || {
+  echo "ERROR: no mt7615d_dbdc anchor in $iwinfo_mk, ra backend not enabled" >&2
+  exit 1; }
+if ! grep -q 'CONFIG_PACKAGE_kmod-mt7603e' "$iwinfo_mk"; then
+  sed -i 's/$(if $(CONFIG_PACKAGE_kmod-mt7615d_dbdc),ra)/$(if $(CONFIG_PACKAGE_kmod-mt7615d_dbdc),ra) $(if $(CONFIG_PACKAGE_kmod-mt7603e),ra)/' "$iwinfo_mk"
+  sed -i '/^PKG_CONFIG_DEPENDS/,/CONFIG_PACKAGE_kmod-cfg80211/ s/CONFIG_PACKAGE_kmod-mt7615d_dbdc \\/CONFIG_PACKAGE_kmod-mt7615d_dbdc CONFIG_PACKAGE_kmod-mt7603e \\/' "$iwinfo_mk"
+fi
+grep -q 'CONFIG_PACKAGE_kmod-mt7603e),ra' "$iwinfo_mk" || {
+  echo "ERROR: ra backend trigger missing in $iwinfo_mk after patch" >&2
+  exit 1; }
+grep -E 'PKG_CONFIG_DEPENDS|IWINFO_BACKENDS' -A2 "$iwinfo_mk" | head -20
+echo "libiwinfo ra backend enabled via kmod-mt7603e"
