@@ -7,11 +7,11 @@ append DRIVERS "mtwifi"
 detect_mtwifi() {
 	# Only generate once; existing UCI wireless is user state.
 	config_get type radio0 type
-	[ "$type" = "mtwifi" ] && return
+	[ "$type" = "mac80211" ] && return
 
 	uci -q batch <<-EOF
 		set wireless.radio0=wifi-device
-		set wireless.radio0.type=mtwifi
+		set wireless.radio0.type=mac80211
 		set wireless.radio0.band=2g
 		set wireless.radio0.channel=auto
 		set wireless.radio0.htmode=HT40
@@ -25,7 +25,7 @@ detect_mtwifi() {
 		set wireless.default_radio0.ssid=1004
 		set wireless.default_radio0.encryption=none
 		set wireless.radio1=wifi-device
-		set wireless.radio1.type=mtwifi
+		set wireless.radio1.type=mac80211
 		set wireless.radio1.band=5g
 		set wireless.radio1.channel=auto
 		set wireless.radio1.htmode=VHT80
