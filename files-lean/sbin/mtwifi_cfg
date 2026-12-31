@@ -159,7 +159,16 @@ local function setup()
 	for _, vif in pairs(cfg.interfaces or {}) do
 		local vc = vif.config or {}
 		local vdis = truthy(vc.disabled)
-		if vif.mode == "ap" and not vdis and not disabled and not ap_up then
+		-- netifd JSON: mode lives inside vif.config, NOT at
+		-- vif.mode (for_each_interface reads it after
+		-- json_select config). Reading vif.mode gave nil, so
+		-- neither branch ever ran: dat kept template
+		-- SSID1=1004/AuthMode=OPEN and the AP only came up
+		-- via the handler's ifconfig up (#45/#47 on-device:
+		-- UCI psk2+key set, LuCI overview encryption None,
+		-- dat OPEN/NONE). vif.mode kept as fallback only.
+		local mode = vc.mode or vif.mode
+		if mode == "ap" and not vdis and not disabled and not ap_up then
 			local enc = enc2dat(vc.encryption or "none")
 			set(kv, order, "SSID1", clean(vc.ssid or "1004", 31))
 			set(kv, order, "AuthMode", enc[1])
@@ -187,7 +196,7 @@ local function setup()
 			end
 			if vc.maxassoc then set(kv, order, "MaxStaNum", tostring(vc.maxassoc)) end
 			ap_up = true
-		elseif vif.mode == "sta" and not vdis and not disabled and not apcli_up then
+		elseif mode == "sta" and not vdis and not disabled and not apcli_up then
 			local enc = enc2dat(vc.encryption or "psk2")
 			set(kv, order, "ApCliEnable", "1")
 			set(kv, order, "ApCliSsid", clean(vc.ssid or "", 31))
