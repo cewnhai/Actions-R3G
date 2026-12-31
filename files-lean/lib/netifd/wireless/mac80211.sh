@@ -20,7 +20,7 @@ drv_mac80211_init_device_config() {
 }
 
 drv_mac80211_init_iface_config() {
-	config_add_string 'ssid:string' bssid encryption key key1 key2 key3 key4
+	config_add_string mode 'ssid:string' bssid encryption key key1 key2 key3 key4
 	config_add_int channel maxassoc
 	config_add_string macfilter
 	config_add_array maclist
