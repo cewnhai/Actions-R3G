@@ -180,7 +180,7 @@ if ! grep -q '^config MT76X2E_AP_DFS$' "$mt7612e_cfg"; then
   grep -q '^endif$' "$mt7612e_cfg" || {
     echo "ERROR: no endif anchor in $mt7612e_cfg, MT76X2E_AP_DFS not added" >&2
     exit 1; }
-  sed -i 's/^endif$/config MT76X2E_AP_DFS\n\tbool\n\tdefault y\n\nendif/' "$mt7612e_cfg"
+  python3 -c "import sys; p=sys.argv[1]; s=open(p).read(); i=s.rfind('\nendif'); assert i>=0; open(p,'w').write(s[:i]+'\nconfig MT76X2E_AP_DFS\n\tbool\n\tdefault y\n'+s[i:])" "$mt7612e_cfg"
 fi
 grep -q '^config MT76X2E_AP_DFS$' "$mt7612e_cfg"
 echo "mt7612e AP_DFS enabled (PKG_KCONFIG + MT76X2E_AP_DFS default y)"
