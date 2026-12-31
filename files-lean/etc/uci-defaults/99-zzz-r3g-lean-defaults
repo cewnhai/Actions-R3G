@@ -6,9 +6,8 @@
 # same as the ImmortalWrt build)
 sed -i 's/^root:[^:]*:/root::/' /etc/shadow
 
-# Default theme: Maofan where installed (pin line), Argon otherwise
-# (lean618 line shares this files-lean overlay but does not ship
-# Maofan; pointing mediaurlbase at a missing theme would break LuCI).
+# Default theme: Maofan where installed, Argon otherwise
+# (pointing mediaurlbase at a missing theme would break LuCI).
 # Argon stays registered either way so it remains switchable.
 uci -q set luci.themes.Argon=/luci-static/argon
 if [ -d /www/luci-static/maofan ]; then
@@ -109,7 +108,7 @@ for r in radio0 radio1; do
     [ "$(uci -q get wireless.$r.type)" = "mtwifi" ] && uci -q set wireless.$r.type=mac80211
 done
 uci -q commit wireless
-if [ ! -f /etc/config/wireless ]; then
+if [ -z "$(uci -q get wireless.radio0.type)" ]; then
     touch /etc/config/wireless
     /sbin/wifi config
 fi
