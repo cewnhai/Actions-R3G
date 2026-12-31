@@ -112,8 +112,9 @@ local function readfile(p)
 end
 
 local function dat_get(dat, key)
-	return readfile(dat):match("\n" .. key .. "=([^\n]*)")
-		or readfile(dat):match("^" .. key .. "=([^\n]*)")
+	local s = readfile(dat)
+	return s:match("\n" .. key .. "=([^\n]*)")
+		or s:match("^" .. key .. "=([^\n]*)")
 end
 
 local function chan_freq(band, ch)
@@ -156,23 +157,23 @@ local function encryption(auth)
 	cipher = (cipher or ""):upper()
 	local enc = { enabled = not (mode == "" or (mode == "OPEN" and cipher ~= "WEP")) }
 	if enc.enabled and (mode:find("WEP") or cipher == "WEP") then
-		enc.wep = { "open", "shared" }
-		enc.ciphers = { "wep" }
+		enc.wep = arr({ "open", "shared" })
+		enc.ciphers = arr({ "wep" })
 	elseif enc.enabled then
 		local wpa = {}
 		if mode:find("WPA1") or mode:find("WPAPSK") or mode == "WPA" then wpa[#wpa + 1] = 1 end
 		if mode:find("WPA2") then wpa[#wpa + 1] = 2 end
 		if mode:find("WPA3") then wpa[#wpa + 1] = 3 end
 		if #wpa == 0 then wpa = { 2 } end
-		enc.wpa = wpa
-		enc.authentication = { mode:find("PSK") and "psk"
-			or mode:find("WPA3") and "sae" or "802.1x" }
+		enc.wpa = arr(wpa)
+		enc.authentication = arr({ mode:find("PSK") and "psk"
+			or mode:find("WPA3") and "sae" or "802.1x" })
 		local ciphers = {}
 		cipher = (cipher or ""):upper()
 		if cipher:find("TKIP") then ciphers[#ciphers + 1] = "tkip" end
 		if cipher:find("AES") or cipher:find("CCMP") then ciphers[#ciphers + 1] = "ccmp" end
 		if #ciphers == 0 then ciphers = { "ccmp" } end
-		enc.ciphers = ciphers
+		enc.ciphers = arr(ciphers)
 	end
 	return enc
 end
@@ -265,12 +266,12 @@ local function info(dev)
 		signal = signal, noise = noise,
 		quality = quality, quality_max = 70,
 		encryption = encryption((auth or "OPEN") .. "/" .. (encr or "NONE")),
-		hwmodes = meta.hwmodes,
+		hwmodes = arr(meta.hwmodes),
 		hwmodes_text = meta.hwtext,
 		hwmode = meta.hwtext,
-		htmodes = meta.band == "2g" and { "HT20", "HT40" }
-			or { "HT20", "HT40", "VHT20", "VHT40", "VHT80" },
-		hardware = { id = meta.hwid, name = meta.hw },
+		htmodes = arr(meta.band == "2g" and { "HT20", "HT40" }
+			or { "HT20", "HT40", "VHT20", "VHT40", "VHT80" }),
+		hardware = { id = arr(meta.hwid), name = meta.hw },
 		hardware_name = meta.hw,
 		-- edit-modal Country line; dat CountryCode is what
 		-- mtwifi_cfg wrote from UCI, not a hardcoded CN
@@ -636,7 +637,7 @@ local methods = {
 	devices = function() return { devices = arr({ "ra0", "rai0", "apcli0", "apclii0" }) } end,
 	info = function(a) return info(a.device or "") end,
 	scan = function(a) return scan(a.device or "") end,
-	assoclist = function(a) return assoclist(a.device or "") end,
+	assoclist = function(a) local r = assoclist(a.device or "") if a.mac then local f = {} for _, s in ipairs(r.results) do if s.mac:upper() == a.mac:upper() then f[#f+1] = s end end r.results = arr(f) end return r end,
 	freqlist = function(a) return freqlist(a.device or "") end,
 	txpowerlist = function()
 		-- hardware cap is 20 dBm (iwconfig Tx-Power); RAX
@@ -673,7 +674,7 @@ local action, method = arg[1], arg[2]
 if action == "list" then
 	local list = {}
 	for name in pairs(methods) do
-		list[name] = (name == "devices" or name == "countrylist") and {}
+		list[name] = (name == "devices" or name == "countrylist" or name == "txpowerlist") and {}
 			or name == "assoclist" and { device = "String", mac = "String" }
 			or { device = "String" }
 	end

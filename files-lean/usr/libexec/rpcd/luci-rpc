@@ -75,7 +75,7 @@ end
 -- this set rescues the empty ones after a cjson round-trip
 -- (network.wireless status, iwinfo info, board.json).
 local ARRAY_KEYS = {
-	interfaces = true, vlans = true, leases = true,
+	interfaces = true, vlans = true, leases = true, leases6 = true,
 	ports = true, ipaddrs = true, ip6addrs = true,
 	hwmodes = true, htmodes = true, id = true,
 	wpa = true, authentication = true, ciphers = true,
@@ -112,6 +112,7 @@ local function readfile(p)
 end
 
 local function iwinfo_info(dev)
+	if not dev:match("^[%w_%-]+$") then return {} end
 	local out = run("echo '{\"device\":\"" .. dev ..
 		"\"}' | /usr/libexec/rpcd/iwinfo call info")
 	local ok, t = pcall(cjson.decode, out)
@@ -147,7 +148,9 @@ local function getWirelessDevices()
 						type(iface.vlans) == "table"
 						and iface.vlans or {})
 					if not iface.ifname and ap then
-						iface.ifname = ap
+						local mode = iface.config and iface.config.mode
+						iface.ifname = (mode == "sta")
+							and (ap == "ra0" and "apcli0" or "apclii0") or ap
 					end
 					if iface.ifname then
 						iface.iwinfo = iwinfo_info(iface.ifname)
@@ -248,7 +251,7 @@ local function leases()
 end
 
 local function getDHCPLeases()
-	return { leases = arr(leases()) }
+	return { leases = arr(leases()), leases6 = arr({}) }
 end
 
 local function getHostHints()
@@ -319,5 +322,6 @@ if action == "list" then
 	print(json_encode(list))
 elseif action == "call" and methods[method] then
 	io.read("*a")
-	print(json_encode(mark_arrays(methods[method]())))
+	local ok, res = pcall(methods[method])
+	print(json_encode(mark_arrays(ok and res or {})))
 end
