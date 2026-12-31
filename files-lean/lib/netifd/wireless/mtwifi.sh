@@ -16,7 +16,7 @@ drv_mtwifi_init_device_config() {
 }
 
 drv_mtwifi_init_iface_config() {
-	config_add_string 'ssid:string' bssid
+	config_add_string 'ssid:string' bssid encryption key
 	config_add_boolean hidden isolate wmm
 }
 
