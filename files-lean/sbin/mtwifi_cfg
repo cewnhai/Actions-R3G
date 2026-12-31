@@ -43,6 +43,14 @@ local ENC = {
 local function enc2dat(enc)
 	return ENC[enc] or ENC["psk2"]
 end
+local function truthy(v) return v == true or v == 1 or v == "1" end
+-- dat is line-based: strip CR/LF from user values (injection)
+-- and cap SSID at 31 bytes (32-char SSID fortify panic, #15)
+local function clean(v, max)
+	v = tostring(v or ""):gsub("[\r\n]", "")
+	if max and #v > max then v = v:sub(1, max) end
+	return v
+end
 
 -- htmode -> dat WirelessMode + HT_BW/VHT_BW.
 -- 2.4G MT7603: 9=11BGN mixed. 5G MT7612: 14=11VHT_N_AC mixed
@@ -119,7 +127,7 @@ local function setup()
 		kv, order = load_dat(dev.dat)
 	end
 
-	local disabled = (dc.disabled == true or dc.disabled == 1 or dc.disabled == "1")
+	local disabled = truthy(dc.disabled)
 	set(kv, order, "RadioOn", disabled and "0" or "1")
 	set(kv, order, "BssidNum", "1")
 	if dc.channel and dc.channel ~= "auto" then
@@ -142,7 +150,7 @@ local function setup()
 		if p < 1 then p = 1 end
 		set(kv, order, "TXPower", tostring(p))
 	end
-	if dc.country then set(kv, order, "CountryCode", dc.country) end
+	if dc.country then set(kv, order, "CountryCode", clean(dc.country,2):upper()) end
 
 	-- defaults: ApCli off unless a sta iface says otherwise
 	set(kv, order, "ApCliEnable", "0")
@@ -150,32 +158,47 @@ local function setup()
 	local ap_up, apcli_up = false, false
 	for _, vif in pairs(cfg.interfaces or {}) do
 		local vc = vif.config or {}
-		local vdis = (vc.disabled == true or vc.disabled == 1 or vc.disabled == "1")
-		if vif.mode == "ap" and not vdis and not disabled then
+		local vdis = truthy(vc.disabled)
+		if vif.mode == "ap" and not vdis and not disabled and not ap_up then
 			local enc = enc2dat(vc.encryption or "none")
-			set(kv, order, "SSID1", vc.ssid or "1004")
+			set(kv, order, "SSID1", clean(vc.ssid or "1004", 31))
 			set(kv, order, "AuthMode", enc[1])
 			set(kv, order, "EncrypType", enc[2])
 			if enc[1] ~= "OPEN" then
-				set(kv, order, "WPAPSK1", vc.key or "")
-				set(kv, order, "WPAPSK", vc.key or "")
+				local k = clean(vc.key or vc.key1 or "")
+				set(kv, order, "WPAPSK1", k)
+				set(kv, order, "WPAPSK", k)
+				if enc[2] == "WEP" then set(kv, order, "Key1Str1", k) end
 			end
 			set(kv, order, "HideSSID",
-				(vc.hidden == true or vc.hidden == 1) and "1" or "0")
+				truthy(vc.hidden) and "1" or "0")
 			set(kv, order, "NoForwarding",
-				(vc.isolate == true or vc.isolate == 1) and "1" or "0")
+				truthy(vc.isolate) and "1" or "0")
+			-- LuCI offers MAC filter for mac80211; without
+			-- this it saved to UCI and silently did nothing.
+			-- MTK dat: AccessPolicy 0=off 1=allow 2=deny.
+			local pol = vc.macfilter == "allow" and "1"
+				or vc.macfilter == "deny" and "2" or "0"
+			set(kv, order, "AccessPolicy", pol)
+			if pol ~= "0" and type(vc.maclist) == "table" then
+				local l = {}
+				for _, m in ipairs(vc.maclist) do l[#l+1] = clean(m) end
+				set(kv, order, "AccessControlList", table.concat(l, ";"))
+			end
+			if vc.maxassoc then set(kv, order, "MaxStaNum", tostring(vc.maxassoc)) end
 			ap_up = true
-		elseif vif.mode == "sta" and not vdis and not disabled then
+		elseif vif.mode == "sta" and not vdis and not disabled and not apcli_up then
 			local enc = enc2dat(vc.encryption or "psk2")
 			set(kv, order, "ApCliEnable", "1")
-			set(kv, order, "ApCliSsid", vc.ssid or "")
-			set(kv, order, "ApCliBssid", vc.bssid or "")
+			set(kv, order, "ApCliSsid", clean(vc.ssid or "", 31))
+			set(kv, order, "ApCliBssid", clean(vc.bssid or ""))
 			set(kv, order, "ApCliAuthMode", enc[1])
 			set(kv, order, "ApCliEncrypType", enc[2])
-			set(kv, order, "ApCliWPAPSK", vc.key or "")
+			set(kv, order, "ApCliWPAPSK", clean(vc.key or vc.key1 or ""))
 			-- relay must follow the root AP channel
 			if vc.channel and vc.channel ~= "auto" then
 				set(kv, order, "Channel", tostring(vc.channel))
+				set(kv, order, "AutoChannelSelect", "0")
 			end
 			apcli_up = true
 		end
