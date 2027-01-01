@@ -76,6 +76,13 @@ jobs:
           grep -q '^KERNEL_PATCHVER:=5.10$' target/linux/ramips/Makefile || {
             echo "ERROR: ramips KERNEL_PATCHVER is not 5.10" >&2; exit 1; }
 
+      - name: Restore build cache (toolchain + ccache)
+        uses: klever1988/cachewrtbuild@main
+        with:
+          ccache: 'true'
+          mixkey: 'r3g-lean-mipsel'
+          prefix: ${{ github.workspace }}/openwrt
+
       - name: DIY part 1 (third-party packages)
         run: |
           chmod +x "$GITHUB_WORKSPACE/scripts/diy-lean-part1.sh"
@@ -165,6 +172,16 @@ jobs:
             fi
           done
           [ "$fail" = "0" ] || { echo "ERROR: symbol verification failed" >&2; exit 1; }
+
+      - name: Enable ccache
+        working-directory: ./openwrt
+        run: |
+          if grep -q '^# CONFIG_CCACHE is not set' .config; then
+            sed -i 's/^# CONFIG_CCACHE is not set/CONFIG_CCACHE=y/' .config
+          elif ! grep -q '^CONFIG_CCACHE=y' .config; then
+            echo 'CONFIG_CCACHE=y' >> .config
+          fi
+          grep '^CONFIG_CCACHE' .config
 
       - name: Download packages
         working-directory: ./openwrt

@@ -67,6 +67,13 @@ jobs:
             echo "ERROR: ramips KERNEL_PATCHVER is not 6.18" >&2; exit 1; }
           test -d target/linux/ramips/patches-6.18
 
+      - name: Restore build cache (toolchain + ccache)
+        uses: klever1988/cachewrtbuild@main
+        with:
+          ccache: 'true'
+          mixkey: 'r3g-lean618-mipsel'
+          prefix: ${{ github.workspace }}/openwrt
+
       - name: DIY part 1 (third-party packages)
         run: |
           chmod +x "$GITHUB_WORKSPACE/scripts/diy-lean618-part1.sh"
@@ -166,6 +173,16 @@ jobs:
           # Formal build (2026-12-26): 5G fixed on device (run #15,
           # CountryCode fortify fix), restore 1100MHz OC.
           "$GITHUB_WORKSPACE/scripts/apply-oc1100-lean618.sh"
+
+      - name: Enable ccache
+        working-directory: ./openwrt
+        run: |
+          if grep -q '^# CONFIG_CCACHE is not set' .config; then
+            sed -i 's/^# CONFIG_CCACHE is not set/CONFIG_CCACHE=y/' .config
+          elif ! grep -q '^CONFIG_CCACHE=y' .config; then
+            echo 'CONFIG_CCACHE=y' >> .config
+          fi
+          grep '^CONFIG_CCACHE' .config
 
       - name: Download packages
         working-directory: ./openwrt
