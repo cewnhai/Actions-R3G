@@ -204,8 +204,8 @@ jobs:
           # Kernel first: driver packages depend on linux-*/.config,
           # which only target/linux/compile generates (run #3).
           make target/linux/compile -j$(nproc) || make target/linux/compile V=s
-          make package/lean/mt/drivers/mt7603e/compile V=s
-          make package/lean/mt/drivers/mt7612e/compile V=s
+          make package/lean/mt/drivers/mt7603e/compile -j$(nproc) || make package/lean/mt/drivers/mt7603e/compile V=s
+          make package/lean/mt/drivers/mt7612e/compile -j$(nproc) || make package/lean/mt/drivers/mt7612e/compile V=s
           echo "=== closed drivers built OK on 6.18 ==="
 
       - name: Compile firmware
