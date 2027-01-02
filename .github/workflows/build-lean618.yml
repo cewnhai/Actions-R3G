@@ -74,6 +74,20 @@ jobs:
           mixkey: 'r3g-lean618-mipsel'
           prefix: ${{ github.workspace }}/openwrt
 
+      # cachewrtbuild's key includes the lede tools/toolchain commit,
+      # which changes constantly on master and voids the whole cache.
+      # Cache downloads + ccache separately under a stable key.
+      - name: Restore download + ccache cache (stable key)
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/dl
+            openwrt/.ccache
+          key: r3g-lean618-dl-ccache-${{ hashFiles('configs/r3g-lean618.config') }}-${{ github.run_id }}
+          restore-keys: |
+            r3g-lean618-dl-ccache-${{ hashFiles('configs/r3g-lean618.config') }}-
+            r3g-lean618-dl-ccache-
+
       - name: DIY part 1 (third-party packages)
         run: |
           chmod +x "$GITHUB_WORKSPACE/scripts/diy-lean618-part1.sh"
@@ -190,30 +204,17 @@ jobs:
           make download -j"$(nproc)"
           find dl -size -1024c -exec rm -f {} \;
 
-      # Compile the two closed drivers first (V=s): they are the
-      # known 6.18 risk, fail fast with a readable log instead of
-      # dying two hours into the full build. Toolchain/kernel are
-      # built as dependencies, so this is not wasted work.
-      - name: Pre-compile closed wifi drivers
-        working-directory: ./openwrt
-        run: |
-          # Host tools first: package compile alone does not build
-          # staging_dir/host tools (libdeflate-gzip missing, run #1).
-          make tools/install -j$(nproc) || make tools/install V=s
-          make toolchain/install -j$(nproc) || make toolchain/install V=s
-          # Kernel first: driver packages depend on linux-*/.config,
-          # which only target/linux/compile generates (run #3).
-          make target/linux/compile -j$(nproc) || make target/linux/compile V=s
-          make package/lean/mt/drivers/mt7603e/compile -j$(nproc) || make package/lean/mt/drivers/mt7603e/compile V=s
-          make package/lean/mt/drivers/mt7612e/compile -j$(nproc) || make package/lean/mt/drivers/mt7612e/compile V=s
-          echo "=== closed drivers built OK on 6.18 ==="
-
       - name: Compile firmware
         id: compile
         working-directory: ./openwrt
         run: |
           echo "$(nproc) thread compile"
-          make -j"$(nproc)" || make -j1 V=s
+          make -j"$(nproc)" || {
+            echo "=== parallel build failed, retrying closed drivers V=s for a readable log ==="
+            make package/lean/mt/drivers/mt7603e/compile V=s || true
+            make package/lean/mt/drivers/mt7612e/compile V=s || true
+            make -j1 V=s
+          }
 
       - name: Organize firmware
         id: organize
